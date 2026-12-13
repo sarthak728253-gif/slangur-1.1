@@ -1,0 +1,411 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public contributor profile on Slangur (strictly zero PII such as email or phone).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the profile owner."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9._-]+$",
+          "description": "Display handle chosen by the user."
+        },
+        "usernameLower": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9._-]+$",
+          "description": "Lowercase normalized handle used for uniqueness."
+        },
+        "bio": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 180,
+          "description": "Optional short contributor bio."
+        },
+        "avatarUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Optional HTTPS, hosted /uploads/, or local editorial asset avatar URL."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether other visitors can view this profile page."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile update."
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "usernameLower",
+        "bio",
+        "avatarUrl",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Uniqueness reservation document mapping a lowercase username to a user UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "username", "createdAt"]
+    },
+    "SlangEntry": {
+      "title": "SlangEntry",
+      "description": "Community-submitted slang term published on Slangur.",
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "term": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "termLower": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "definition": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 300
+        },
+        "example": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Internet Culture",
+            "Gaming",
+            "Relationships",
+            "School & College",
+            "Memes",
+            "Pop Culture",
+            "Everyday Life"
+          ]
+        },
+        "creatorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "creatorUsername": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "imageCaption": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "accentColor": {
+          "type": "string",
+          "enum": ["pink", "blue", "mint", "acid"]
+        },
+        "score": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "slug",
+        "term",
+        "termLower",
+        "definition",
+        "example",
+        "category",
+        "creatorUid",
+        "creatorUsername",
+        "imageUrl",
+        "imageCaption",
+        "accentColor",
+        "score",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VoteRecord": {
+      "title": "VoteRecord",
+      "description": "Single active Raise (up) or Drag (down) vote cast by a user on a slang entry.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slangId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["up", "down"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "slangId", "direction", "updatedAt"]
+    },
+    "CommentRecord": {
+      "title": "CommentRecord",
+      "description": "Top-level comment or 1-level threaded reply posted on a slang entry.",
+      "type": "object",
+      "properties": {
+        "slangId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slangSlug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "slangTerm": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "parentId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "Empty string for top-level comment, or parent commentId for a reply."
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUsername": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "slangId",
+        "slangSlug",
+        "slangTerm",
+        "parentId",
+        "authorUid",
+        "authorUsername",
+        "body",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReportRecord": {
+      "title": "ReportRecord",
+      "description": "Content-safety moderation report filed by a signed-in user and reviewable by admins.",
+      "type": "object",
+      "properties": {
+        "slangId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slangTerm": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "details": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "reporterUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reporterUsername": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "resolved", "dismissed"]
+        },
+        "reviewedByUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "resolutionNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "slangId",
+        "slangTerm",
+        "reason",
+        "details",
+        "reporterUid",
+        "reporterUsername",
+        "status",
+        "reviewedByUid",
+        "resolutionNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Server-managed admin roster mapping UID to admin privilege.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/profiles/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public contributor profiles with visibility toggle and zero PII."
+    },
+    "/profiles/{userId}/votes/{slangId}": {
+      "schema": { "$ref": "#/entities/VoteRecord" },
+      "description": "Owner-scoped active Raise/Drag votes synchronized atomically with /slang/{slangId}."
+    },
+    "/profiles/{userId}/editorialVotes/{slangId}": {
+      "schema": { "$ref": "#/entities/VoteRecord" },
+      "description": "Owner-scoped Raise/Drag votes cast on bundled inaugural issue slang entries."
+    },
+    "/usernames/{usernameLower}": {
+      "schema": { "$ref": "#/entities/UsernameClaim" },
+      "description": "Uniqueness registry enforcing one owner per lowercase username."
+    },
+    "/slang/{slangId}": {
+      "schema": { "$ref": "#/entities/SlangEntry" },
+      "description": "Publicly readable community slang entries with atomic Raise/Drag score updates and admin deletion."
+    },
+    "/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/CommentRecord" },
+      "description": "Publicly readable comments and 1-level threaded replies on slang entries."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ReportRecord" },
+      "description": "Moderation reports readable by reporter or admin, updatable/deletable strictly by admins."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Read-only admin membership lookup table (writes blocked from client SDKs)."
+    }
+  }
+}

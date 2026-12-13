@@ -1,0 +1,594 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'sarthak728253@gmail.com'
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsernameKey(key) {
+      return key is string && key.size() >= 3 && key.size() <= 24 && key.matches('^[a-z0-9._-]+$');
+    }
+
+    function isValidCategory(cat) {
+      return cat in [
+        'Internet Culture',
+        'Gaming',
+        'Relationships',
+        'School & College',
+        'Memes',
+        'Pop Culture',
+        'Everyday Life'
+      ];
+    }
+
+    function isValidAccent(accent) {
+      return accent in ['pink', 'blue', 'mint', 'acid'];
+    }
+
+    function isValidImageUrl(url) {
+      return url is string
+        && url.size() <= 500
+        && (
+          url == ''
+          || url.matches('^https://.*$')
+          || url.matches('^/src/assets/images/.*$')
+          || url.matches('^/uploads/[a-zA-Z0-9_\\-]+\\.(png|jpg|jpeg|webp|gif)$')
+        );
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'username',
+          'usernameLower',
+          'bio',
+          'avatarUrl',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'username',
+          'usernameLower',
+          'bio',
+          'avatarUrl',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.username is string
+        && data.username.size() >= 3
+        && data.username.size() <= 24
+        && data.username.matches('^[a-zA-Z0-9._-]+$')
+        && isValidUsernameKey(data.usernameLower)
+        && data.usernameLower == data.username.lower()
+        && data.bio is string
+        && data.bio.size() <= 180
+        && isValidImageUrl(data.avatarUrl)
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameClaim(data) {
+      return data.keys().hasAll(['uid', 'username', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'username', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.username is string
+        && data.username.size() >= 3
+        && data.username.size() <= 24
+        && data.username.matches('^[a-zA-Z0-9._-]+$')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSlangEntry(data) {
+      return data.keys().hasAll([
+          'slug',
+          'term',
+          'termLower',
+          'definition',
+          'example',
+          'category',
+          'creatorUid',
+          'creatorUsername',
+          'imageUrl',
+          'imageCaption',
+          'accentColor',
+          'score',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'slug',
+          'term',
+          'termLower',
+          'definition',
+          'example',
+          'category',
+          'creatorUid',
+          'creatorUsername',
+          'imageUrl',
+          'imageCaption',
+          'accentColor',
+          'score',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.slug is string
+        && data.slug.size() >= 2
+        && data.slug.size() <= 60
+        && data.slug.matches('^[a-z0-9-]+$')
+        && data.term is string
+        && data.term.size() >= 2
+        && data.term.size() <= 40
+        && data.termLower is string
+        && data.termLower.size() >= 2
+        && data.termLower.size() <= 40
+        && data.definition is string
+        && data.definition.size() >= 10
+        && data.definition.size() <= 300
+        && data.example is string
+        && data.example.size() <= 200
+        && isValidCategory(data.category)
+        && isValidId(data.creatorUid)
+        && data.creatorUsername is string
+        && data.creatorUsername.size() >= 3
+        && data.creatorUsername.size() <= 24
+        && data.creatorUsername.matches('^[a-zA-Z0-9._-]+$')
+        && isValidImageUrl(data.imageUrl)
+        && data.imageCaption is string
+        && data.imageCaption.size() <= 140
+        && isValidAccent(data.accentColor)
+        && data.score is int
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVote(data, userId, slangId) {
+      return data.keys().hasAll(['uid', 'slangId', 'direction', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'slangId', 'direction', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidId(data.slangId)
+        && data.slangId == slangId
+        && (data.direction == 'up' || data.direction == 'down')
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll([
+          'slangId',
+          'slangSlug',
+          'slangTerm',
+          'parentId',
+          'authorUid',
+          'authorUsername',
+          'body',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'slangId',
+          'slangSlug',
+          'slangTerm',
+          'parentId',
+          'authorUid',
+          'authorUsername',
+          'body',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.slangId)
+        && data.slangSlug is string
+        && data.slangSlug.size() >= 2
+        && data.slangSlug.size() <= 60
+        && data.slangSlug.matches('^[a-z0-9-]+$')
+        && data.slangTerm is string
+        && data.slangTerm.size() >= 1
+        && data.slangTerm.size() <= 40
+        && data.parentId is string
+        && (data.parentId == '' || isValidId(data.parentId))
+        && isValidId(data.authorUid)
+        && data.authorUid == request.auth.uid
+        && data.authorUsername is string
+        && data.authorUsername.size() >= 3
+        && data.authorUsername.size() <= 24
+        && data.authorUsername.matches('^[a-zA-Z0-9._-]+$')
+        && data.body is string
+        && data.body.size() >= 1
+        && data.body.size() <= 400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll([
+          'slangId',
+          'slangTerm',
+          'reason',
+          'details',
+          'reporterUid',
+          'reporterUsername',
+          'status',
+          'reviewedByUid',
+          'resolutionNote',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'slangId',
+          'slangTerm',
+          'reason',
+          'details',
+          'reporterUid',
+          'reporterUsername',
+          'status',
+          'reviewedByUid',
+          'resolutionNote',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.slangId)
+        && data.slangTerm is string
+        && data.slangTerm.size() >= 1
+        && data.slangTerm.size() <= 40
+        && data.reason is string
+        && data.reason.size() >= 3
+        && data.reason.size() <= 120
+        && data.details is string
+        && data.details.size() <= 240
+        && isValidId(data.reporterUid)
+        && data.reporterUsername is string
+        && data.reporterUsername.size() >= 3
+        && data.reporterUsername.size() <= 24
+        && data.reporterUsername.matches('^[a-zA-Z0-9._-]+$')
+        && data.status in ['open', 'resolved', 'dismissed']
+        && data.reviewedByUid is string
+        && (data.reviewedByUid == '' || isValidId(data.reviewedByUid))
+        && data.resolutionNote is string
+        && data.resolutionNote.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Atomic Raise/Drag score verification against caller's vote doc
+    function isAtomicVoteScoreUpdate(slangId) {
+      let votePath = /databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId);
+      let hadVote = exists(votePath);
+      let hasVoteAfter = existsAfter(votePath);
+      let delta = incoming().score - existing().score;
+
+      return (!hadVote && hasVoteAfter && (
+          (delta == 1 && getAfter(votePath).data.direction == 'up') ||
+          (delta == -1 && getAfter(votePath).data.direction == 'down')
+        ))
+        || (hadVote && hasVoteAfter && (
+          (delta == 2 && get(votePath).data.direction == 'down' && getAfter(votePath).data.direction == 'up') ||
+          (delta == -2 && get(votePath).data.direction == 'up' && getAfter(votePath).data.direction == 'down')
+        ))
+        || (hadVote && !hasVoteAfter && (
+          (delta == -1 && get(votePath).data.direction == 'up') ||
+          (delta == 1 && get(votePath).data.direction == 'down')
+        ));
+    }
+
+    // --- Collection Rules ---
+
+    // Public Contributor Profiles (Zero PII)
+    match /profiles/{userId} {
+      allow get: if isValidId(userId)
+        && (existing().isPublic == true || isOwner(userId) || isAdmin());
+
+      allow list: if existing().isPublic == true
+        || (isSignedIn() && existing().uid == request.auth.uid)
+        || (isAdmin() && request.query.limit <= 100);
+
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/usernames/$(incoming().usernameLower))
+        && getAfter(/databases/$(database)/documents/usernames/$(incoming().usernameLower)).data.uid == request.auth.uid;
+
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'username',
+          'usernameLower',
+          'bio',
+          'avatarUrl',
+          'isPublic',
+          'updatedAt'
+        ])
+        && (
+          incoming().usernameLower == existing().usernameLower
+          || (
+            existsAfter(/databases/$(database)/documents/usernames/$(incoming().usernameLower))
+            && getAfter(/databases/$(database)/documents/usernames/$(incoming().usernameLower)).data.uid == request.auth.uid
+          )
+        );
+
+      allow delete: if false;
+
+      // Owner-scoped Raise/Drag votes for Firestore slang entries
+      match /votes/{slangId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(slangId);
+
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && request.query.limit <= 200;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(slangId)
+          && isValidVote(incoming(), userId, slangId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/profiles/$(userId))
+          && (
+            (
+              !exists(/databases/$(database)/documents/slang/$(slangId))
+              && existsAfter(/databases/$(database)/documents/slang/$(slangId))
+              && getAfter(/databases/$(database)/documents/slang/$(slangId)).data.creatorUid == request.auth.uid
+              && getAfter(/databases/$(database)/documents/slang/$(slangId)).data.score == 1
+              && incoming().direction == 'up'
+            )
+            || (
+              exists(/databases/$(database)/documents/slang/$(slangId))
+              && getAfter(/databases/$(database)/documents/slang/$(slangId)).data.score
+                == get(/databases/$(database)/documents/slang/$(slangId)).data.score
+                + (incoming().direction == 'up' ? 1 : -1)
+            )
+          );
+
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(slangId)
+          && isValidVote(incoming(), userId, slangId)
+          && incoming().uid == existing().uid
+          && incoming().slangId == existing().slangId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['direction', 'updatedAt'])
+          && incoming().direction != existing().direction
+          && exists(/databases/$(database)/documents/slang/$(slangId))
+          && getAfter(/databases/$(database)/documents/slang/$(slangId)).data.score
+            == get(/databases/$(database)/documents/slang/$(slangId)).data.score
+            + (incoming().direction == 'up' ? 2 : -2);
+
+        allow delete: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(slangId)
+          && existing().uid == request.auth.uid
+          && exists(/databases/$(database)/documents/slang/$(slangId))
+          && getAfter(/databases/$(database)/documents/slang/$(slangId)).data.score
+            == get(/databases/$(database)/documents/slang/$(slangId)).data.score
+            + (existing().direction == 'up' ? -1 : 1);
+      }
+
+      // Owner-scoped Raise/Drag votes for bundled inaugural editorial entries
+      match /editorialVotes/{slangId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(slangId);
+
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && request.query.limit <= 100;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(slangId)
+          && isValidVote(incoming(), userId, slangId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/profiles/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(slangId)
+          && isValidVote(incoming(), userId, slangId)
+          && incoming().uid == existing().uid
+          && incoming().slangId == existing().slangId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['direction', 'updatedAt']);
+
+        allow delete: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(slangId)
+          && existing().uid == request.auth.uid;
+      }
+    }
+
+    // Unique Username Registry
+    match /usernames/{usernameLower} {
+      allow get: if isValidUsernameKey(usernameLower);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidUsernameKey(usernameLower)
+        && isValidUsernameClaim(incoming())
+        && incoming().username.lower() == usernameLower
+        && incoming().createdAt == request.time
+        && !exists(/databases/$(database)/documents/usernames/$(usernameLower));
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidUsernameKey(usernameLower)
+        && (existing().uid == request.auth.uid || isAdmin());
+    }
+
+    // Community Slang Entries
+    match /slang/{slangId} {
+      allow get: if isValidId(slangId);
+      allow list: if request.query.limit <= 100;
+
+      allow create: if isVerifiedUser()
+        && isValidId(slangId)
+        && isValidSlangEntry(incoming())
+        && incoming().creatorUid == request.auth.uid
+        && incoming().score == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/profiles/$(request.auth.uid));
+
+      allow update: if isVerifiedUser()
+        && isValidId(slangId)
+        && isValidSlangEntry(incoming())
+        && incoming().creatorUid == existing().creatorUid
+        && incoming().slug == existing().slug
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Atomic Raise / Drag score transition paired with caller's vote doc
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['score', 'updatedAt'])
+            && isAtomicVoteScoreUpdate(slangId)
+          )
+          ||
+          // Action 2: Creator updating their display handle after profile rename
+          (
+            existing().creatorUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['creatorUsername', 'updatedAt'])
+            && incoming().creatorUsername == getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.username
+          )
+          ||
+          // Action 3: Creator attaching or updating their own entry's editorial image
+          (
+            existing().creatorUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['imageUrl', 'imageCaption', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(slangId)
+        && (existing().creatorUid == request.auth.uid || isAdmin());
+    }
+
+    // Threaded Comments & Replies
+    match /comments/{commentId} {
+      allow get: if isValidId(commentId);
+      allow list: if request.query.limit <= 100;
+
+      allow create: if isVerifiedUser()
+        && isValidId(commentId)
+        && isValidComment(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/profiles/$(request.auth.uid))
+        && (
+          incoming().parentId == ''
+          || (
+            exists(/databases/$(database)/documents/comments/$(incoming().parentId))
+            && get(/databases/$(database)/documents/comments/$(incoming().parentId)).data.slangId == incoming().slangId
+            && get(/databases/$(database)/documents/comments/$(incoming().parentId)).data.parentId == ''
+          )
+        );
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(commentId)
+        && (existing().authorUid == request.auth.uid || isAdmin());
+    }
+
+    // Content Safety Moderation Reports
+    match /reports/{reportId} {
+      allow get: if isSignedIn()
+        && isValidId(reportId)
+        && (existing().reporterUid == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn()
+        && (
+          (existing().reporterUid == request.auth.uid && request.query.limit <= 50)
+          || (isAdmin() && request.query.limit <= 100)
+        );
+
+      allow create: if isVerifiedUser()
+        && isValidId(reportId)
+        && isValidReport(incoming())
+        && incoming().reporterUid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().reviewedByUid == ''
+        && incoming().resolutionNote == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(reportId)
+        && isValidReport(incoming())
+        && incoming().slangId == existing().slangId
+        && incoming().slangTerm == existing().slangTerm
+        && incoming().reason == existing().reason
+        && incoming().details == existing().details
+        && incoming().reporterUid == existing().reporterUid
+        && incoming().reporterUsername == existing().reporterUsername
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().reviewedByUid == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'reviewedByUid',
+          'resolutionNote',
+          'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    // Server-Managed Admin Roster (Zero Client Self-Promotion)
+    match /admins/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isAdmin() && request.query.limit <= 50;
+      allow create, update, delete: if false;
+    }
+  }
+}

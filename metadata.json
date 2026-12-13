@@ -1,0 +1,6 @@
+{
+  "name": "slangur.",
+  "description": "The internet has a new language. And you're making it. Discover, create, share, and vote on Gen Z slang culture.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

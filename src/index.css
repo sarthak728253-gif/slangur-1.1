@@ -1,0 +1,79 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Archivo Black", "Impact", "Arial Black", sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-acid: #F1F56A;
+  --color-ink: #080808;
+  --color-paper: #F8F7EF;
+  --color-pinkpop: #E95B9C;
+  --color-skybeat: #8CCBFA;
+  --color-mintfresh: #A6DDAA;
+  --color-noir: #101010;
+  --color-noir-alt: #1C1C1C;
+  --color-noir-surface: #252525;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  body {
+    transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+      color 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  /* Optical compensation for light text on dark backgrounds */
+  .dark body {
+    letter-spacing: 0.008em;
+  }
+}
+
+@layer utilities {
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  .editorial-shadow {
+    box-shadow: 4px 4px 0px #080808;
+  }
+
+  .dark .editorial-shadow {
+    box-shadow: 4px 4px 0px #F1F56A;
+  }
+
+  .editorial-shadow-sm {
+    box-shadow: 2px 2px 0px #080808;
+  }
+
+  .dark .editorial-shadow-sm {
+    box-shadow: 2px 2px 0px #F1F56A;
+  }
+}
+
+@keyframes sticker-float {
+  0%, 100% {
+    transform: translateY(0px) rotate(var(--sticker-rot, -4deg));
+  }
+  50% {
+    transform: translateY(-4px) rotate(calc(var(--sticker-rot, -4deg) + 2deg));
+  }
+}
+
+.sticker-gentle {
+  animation: sticker-float 5.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sticker-gentle {
+    animation: none;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>slangur. — The internet has a new language.</title>
+    <meta
+      name="description"
+      content="The internet has a new language. And you're making it. Discover, create, share, and vote on Gen Z slang culture."
+    />
+    <meta property="og:title" content="slangur. — The internet has a new language." />
+    <meta
+      property="og:description"
+      content="The internet has a new language. And you're making it. Discover, create, share, and vote on Gen Z slang culture."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=IBM+Plex+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('slangur_theme_mode');
+          var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var shouldBeDark = stored === 'dark' || (stored !== 'light' && prefersDark);
+          if (shouldBeDark) {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#F8F7EF] text-[#080808] dark:bg-[#101010] dark:text-[#F8F7EF] antialiased selection:bg-[#E95B9C] selection:text-white">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
