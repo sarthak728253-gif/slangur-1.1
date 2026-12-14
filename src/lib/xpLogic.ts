@@ -1,4 +1,4 @@
-import {
+import type {
   DailyChallengeDefinition,
   DailyChallengeType,
   LeaderboardPeriod,
@@ -6,7 +6,7 @@ import {
   RoleLevelConfig,
   XpActivityType,
   XpProfile,
-} from '../types/xp';
+} from '../types/xp.ts';
 
 export const XP_REWARDS: Record<XpActivityType, number> = {
   publish_slang: 50,

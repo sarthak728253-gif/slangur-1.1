@@ -1,10 +1,10 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
-import { createServer as createViteServer } from 'vite';
 import {
   getDailyChallengesForDate,
   getIstDateKey,
@@ -13,12 +13,12 @@ import {
   ROLE_LEVELS,
   validateCustomRoleTitle,
   XP_REWARDS,
-} from './src/lib/xpLogic';
+} from './src/lib/xpLogic.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024; // 4 MB decoded binary max
 const MAX_JSON_BODY_BYTES = 7 * 1024 * 1024; // Base64 overhead for up to 4 MB image
-const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
+let uploadsDir = path.resolve(process.cwd(), 'uploads');
 const SAFE_FILENAME_REGEX = /^[a-zA-Z0-9_-]+\.(png|jpg|webp|gif)$/;
 const GOOGLE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
@@ -330,7 +330,20 @@ function parseUploadBodyMiddleware(req: Request, res: Response, next: NextFuncti
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  try {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+  } catch {
+    uploadsDir = path.join(os.tmpdir(), 'slangur-uploads');
+    try {
+      fs.mkdirSync(uploadsDir, { recursive: true });
+    } catch {
+      // Non-fatal: server still boots cleanly
+    }
+  }
+
+  app.get('/healthz', (_req: Request, res: Response) => {
+    res.status(200).json({ ok: true });
+  });
 
   // Authenticated image upload endpoint (standard JSON or binary body; Cloudinary CDN or built-in host)
   app.post('/api/uploads', parseUploadBodyMiddleware, async (req: Request, res: Response) => {
@@ -403,10 +416,10 @@ async function startServer() {
         return;
       }
 
-      await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
+      await fs.promises.mkdir(uploadsDir, { recursive: true });
       const filename = `${crypto.randomUUID()}.${detected.ext}`;
-      const targetPath = path.resolve(UPLOADS_DIR, filename);
-      if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
+      const targetPath = path.resolve(uploadsDir, filename);
+      if (!targetPath.startsWith(uploadsDir + path.sep)) {
         res.status(400).json({ error: 'Invalid upload path.' });
         return;
       }
@@ -427,8 +440,8 @@ async function startServer() {
       return;
     }
 
-    const resolvedPath = path.resolve(UPLOADS_DIR, filename);
-    if (!resolvedPath.startsWith(UPLOADS_DIR + path.sep)) {
+    const resolvedPath = path.resolve(uploadsDir, filename);
+    if (!resolvedPath.startsWith(uploadsDir + path.sep)) {
       res.status(403).end();
       return;
     }
@@ -527,6 +540,7 @@ async function startServer() {
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -539,4 +553,7 @@ async function startServer() {
   });
 }
 
-void startServer();
+startServer().catch((err) => {
+  console.error('Fatal server startup error:', err);
+  process.exit(1);
+});
