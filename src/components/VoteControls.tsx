@@ -18,13 +18,18 @@ export function VoteControls({
   variant = 'compact',
   className = '',
 }: VoteControlsProps) {
-  const { currentUserVotes, voteOnSlang } = useSlang();
+  const { entries, firebaseUser, currentUserVotes, voteOnSlang } = useSlang();
   const [pulse, setPulse] = useState<'up' | 'down' | null>(null);
   const [busy, setBusy] = useState(false);
   const activeVote = currentUserVotes[slangId];
+  const entry = entries.find((e) => e.id === slangId);
+  const isOwnCloudSlang = Boolean(
+    entry?.isCloud && firebaseUser?.uid && entry.creatorUid === firebaseUser.uid
+  );
 
   const handleVote = async (dir: VoteDirection) => {
     if (busy) return;
+    if (dir === 'up' && isOwnCloudSlang) return;
     setBusy(true);
     setPulse(dir);
     window.setTimeout(() => setPulse(null), 180);
@@ -44,14 +49,17 @@ export function VoteControls({
       >
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || isOwnCloudSlang}
           onClick={() => void handleVote('up')}
           aria-pressed={activeVote === 'up'}
-          aria-label={`Raise ${term}`}
-          className={`flex items-center gap-2 px-4 sm:px-5 py-3 text-sm font-semibold transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#E95B9C] ${
-            activeVote === 'up'
-              ? 'bg-[#080808] text-[#F1F56A] dark:bg-[#F1F56A] dark:text-[#080808]'
-              : 'text-[#080808] hover:bg-[#F1F56A]/60 dark:text-[#F8F7EF] dark:hover:bg-[#252525]'
+          aria-label={isOwnCloudSlang ? `Cannot raise your own slang ${term}` : `Raise ${term}`}
+          title={isOwnCloudSlang ? 'You cannot raise your own slang' : 'Raise'}
+          className={`flex items-center gap-2 px-4 sm:px-5 py-3 text-sm font-semibold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#E95B9C] ${
+            isOwnCloudSlang
+              ? 'opacity-45 cursor-not-allowed text-[#080808] dark:text-[#F8F7EF]'
+              : activeVote === 'up'
+                ? 'cursor-pointer bg-[#080808] text-[#F1F56A] dark:bg-[#F1F56A] dark:text-[#080808]'
+                : 'cursor-pointer text-[#080808] hover:bg-[#F1F56A]/60 dark:text-[#F8F7EF] dark:hover:bg-[#252525]'
           }`}
         >
           <ArrowUp
@@ -103,15 +111,17 @@ export function VoteControls({
     >
       <button
         type="button"
-        disabled={busy}
+        disabled={busy || isOwnCloudSlang}
         onClick={() => void handleVote('up')}
         aria-pressed={activeVote === 'up'}
-        aria-label={`Raise ${term}`}
-        title="Raise"
-        className={`flex h-10 items-center gap-1 px-2.5 text-xs font-semibold transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#E95B9C] ${
-          activeVote === 'up'
-            ? 'bg-[#080808] text-[#F1F56A] dark:bg-[#F1F56A] dark:text-[#080808]'
-            : 'text-[#080808] hover:bg-[#F1F56A] dark:text-[#F8F7EF] dark:hover:bg-[#252525]'
+        aria-label={isOwnCloudSlang ? `Cannot raise your own slang ${term}` : `Raise ${term}`}
+        title={isOwnCloudSlang ? 'You cannot raise your own slang' : 'Raise'}
+        className={`flex h-10 items-center gap-1 px-2.5 text-xs font-semibold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#E95B9C] ${
+          isOwnCloudSlang
+            ? 'opacity-45 cursor-not-allowed text-[#080808] dark:text-[#F8F7EF]'
+            : activeVote === 'up'
+              ? 'cursor-pointer bg-[#080808] text-[#F1F56A] dark:bg-[#F1F56A] dark:text-[#080808]'
+              : 'cursor-pointer text-[#080808] hover:bg-[#F1F56A] dark:text-[#F8F7EF] dark:hover:bg-[#252525]'
         }`}
       >
         <ArrowUp

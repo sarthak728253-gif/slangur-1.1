@@ -44,13 +44,11 @@
         },
         "createdAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when the profile was created."
+          "format": "date-time"
         },
         "updatedAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of the latest profile update."
+          "format": "date-time"
         }
       },
       "required": [
@@ -160,6 +158,11 @@
         "score": {
           "type": "integer"
         },
+        "uniqueRaisesCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Permanent count of distinct non-creator users who have raised this entry."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -214,59 +217,166 @@
       },
       "required": ["uid", "slangId", "direction", "updatedAt"]
     },
+    "UniqueRaiserRecord": {
+      "title": "UniqueRaiserRecord",
+      "description": "Permanent deduplication marker ensuring each authenticated user only counts once toward a slang entry's 10-raise XP milestone.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "slangId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "slangId", "createdAt"]
+    },
+    "FollowerRecord": {
+      "title": "FollowerRecord",
+      "description": "Active or permanent unique follower relationship between two users.",
+      "type": "object",
+      "properties": {
+        "followerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["followerUid", "targetUid", "createdAt"]
+    },
+    "XpProfile": {
+      "title": "XpProfile",
+      "description": "Public XP progression, role title, and IST leaderboard stats tied to Firebase Auth UID (zero PII).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "avatarUrl": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "xp": { "type": "integer", "minimum": 0 },
+        "level": { "type": "integer", "minimum": 1, "maximum": 7 },
+        "unlockedLevels": { "type": "array", "items": { "type": "integer" } },
+        "defaultRole": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "customRoleTitle": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "activeRoleTitle": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "customRoleUnlocked": { "type": "boolean" },
+        "weeklyXp": { "type": "integer", "minimum": 0 },
+        "weeklyPeriodKey": { "type": "string", "pattern": "^\\d{4}-W\\d{2}$" },
+        "monthlyXp": { "type": "integer", "minimum": 0 },
+        "monthlyPeriodKey": { "type": "string", "pattern": "^\\d{4}-\\d{2}$" },
+        "lastLoginRewardDate": { "type": "string", "maxLength": 10 },
+        "followersCount": { "type": "integer", "minimum": 0 },
+        "lifetimeUniqueFollowers": { "type": "integer", "minimum": 0 },
+        "lastCelebratedLevel": { "type": "integer", "minimum": 1, "maximum": 7 },
+        "lastEventId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "username",
+        "avatarUrl",
+        "xp",
+        "level",
+        "unlockedLevels",
+        "defaultRole",
+        "customRoleTitle",
+        "activeRoleTitle",
+        "customRoleUnlocked",
+        "weeklyXp",
+        "weeklyPeriodKey",
+        "monthlyXp",
+        "monthlyPeriodKey",
+        "lastLoginRewardDate",
+        "followersCount",
+        "lifetimeUniqueFollowers",
+        "lastCelebratedLevel",
+        "lastEventId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "XpEvent": {
+      "title": "XpEvent",
+      "description": "Immutable deterministic XP reward claim record preventing duplicate or forged rewards.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": {
+          "type": "string",
+          "enum": [
+            "publish_slang",
+            "share_slang",
+            "slang_shared",
+            "raise_milestone",
+            "daily_challenge",
+            "daily_login",
+            "follower_milestone"
+          ]
+        },
+        "amount": { "type": "integer", "minimum": 5, "maximum": 50 },
+        "referenceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "istDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "targetUid", "actorUid", "type", "amount", "referenceId", "istDate", "createdAt"]
+    },
+    "XpTransaction": {
+      "title": "XpTransaction",
+      "description": "Immutable user-facing XP transaction history entry.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "eventId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "type": {
+          "type": "string",
+          "enum": [
+            "publish_slang",
+            "share_slang",
+            "slang_shared",
+            "raise_milestone",
+            "daily_challenge",
+            "daily_login",
+            "follower_milestone"
+          ]
+        },
+        "amount": { "type": "integer", "minimum": 5, "maximum": 50 },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "referenceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "eventId", "type", "amount", "reason", "referenceId", "createdAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "In-app notification record for XP rewards, level-ups, custom title unlocks, and milestones.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kind": {
+          "type": "string",
+          "enum": ["xp", "level_up", "custom_role_unlock", "milestone"]
+        },
+        "title": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "message": { "type": "string", "minLength": 3, "maxLength": 220 },
+        "xpAmount": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "levelUnlocked": { "type": "integer", "minimum": 0, "maximum": 7 },
+        "linkTo": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "kind", "title", "message", "xpAmount", "levelUnlocked", "linkTo", "read", "createdAt"]
+    },
     "CommentRecord": {
       "title": "CommentRecord",
       "description": "Top-level comment or 1-level threaded reply posted on a slang entry.",
       "type": "object",
       "properties": {
-        "slangId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "slangSlug": {
-          "type": "string",
-          "minLength": 2,
-          "maxLength": 60,
-          "pattern": "^[a-z0-9-]+$"
-        },
-        "slangTerm": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 40
-        },
-        "parentId": {
-          "type": "string",
-          "minLength": 0,
-          "maxLength": 128,
-          "description": "Empty string for top-level comment, or parent commentId for a reply."
-        },
-        "authorUid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "authorUsername": {
-          "type": "string",
-          "minLength": 3,
-          "maxLength": 24,
-          "pattern": "^[a-zA-Z0-9._-]+$"
-        },
-        "body": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 400
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "slangId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "slangSlug": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "slangTerm": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "parentId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "slangId",
@@ -285,61 +395,17 @@
       "description": "Content-safety moderation report filed by a signed-in user and reviewable by admins.",
       "type": "object",
       "properties": {
-        "slangId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "slangTerm": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 40
-        },
-        "reason": {
-          "type": "string",
-          "minLength": 3,
-          "maxLength": 120
-        },
-        "details": {
-          "type": "string",
-          "minLength": 0,
-          "maxLength": 240
-        },
-        "reporterUid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "reporterUsername": {
-          "type": "string",
-          "minLength": 3,
-          "maxLength": 24,
-          "pattern": "^[a-zA-Z0-9._-]+$"
-        },
-        "status": {
-          "type": "string",
-          "enum": ["open", "resolved", "dismissed"]
-        },
-        "reviewedByUid": {
-          "type": "string",
-          "minLength": 0,
-          "maxLength": 128
-        },
-        "resolutionNote": {
-          "type": "string",
-          "minLength": 0,
-          "maxLength": 200
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "slangId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "slangTerm": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "details": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reporterUsername": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "reviewedByUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "resolutionNote": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "slangId",
@@ -360,16 +426,8 @@
       "description": "Server-managed admin roster mapping UID to admin privilege.",
       "type": "object",
       "properties": {
-        "uid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "createdAt"]
     }
@@ -387,13 +445,41 @@
       "schema": { "$ref": "#/entities/VoteRecord" },
       "description": "Owner-scoped Raise/Drag votes cast on bundled inaugural issue slang entries."
     },
+    "/profiles/{userId}/followers/{followerUid}": {
+      "schema": { "$ref": "#/entities/FollowerRecord" },
+      "description": "Active follower edges for a contributor profile."
+    },
+    "/profiles/{userId}/uniqueFollowers/{followerUid}": {
+      "schema": { "$ref": "#/entities/FollowerRecord" },
+      "description": "Permanent immutable record of unique lifetime followers preventing follow/unfollow XP farming."
+    },
     "/usernames/{usernameLower}": {
       "schema": { "$ref": "#/entities/UsernameClaim" },
       "description": "Uniqueness registry enforcing one owner per lowercase username."
     },
     "/slang/{slangId}": {
       "schema": { "$ref": "#/entities/SlangEntry" },
-      "description": "Publicly readable community slang entries with atomic Raise/Drag score updates and admin deletion."
+      "description": "Publicly readable community slang entries with atomic Raise/Drag score and uniqueRaisesCount updates."
+    },
+    "/slang/{slangId}/uniqueRaisers/{raiserUid}": {
+      "schema": { "$ref": "#/entities/UniqueRaiserRecord" },
+      "description": "Permanent immutable unique-raiser markers preventing raise/unraise farming for the 10-raise milestone."
+    },
+    "/xpProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/XpProfile" },
+      "description": "Publicly readable XP progression, level, role title, and IST weekly/monthly/all-time leaderboard counters."
+    },
+    "/xpEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/XpEvent" },
+      "description": "Immutable deterministic XP reward claims verified atomically by Firestore Security Rules."
+    },
+    "/xpTransactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/XpTransaction" },
+      "description": "Immutable XP transaction ledger readable only by the owning user or admins."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "User-scoped in-app notifications for XP rewards, level-ups, custom title unlocks, and milestones."
     },
     "/comments/{commentId}": {
       "schema": { "$ref": "#/entities/CommentRecord" },

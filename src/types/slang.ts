@@ -45,6 +45,7 @@ export interface SlangEntry {
   imageUrl?: string;
   imageCaption?: string;
   score: number;
+  uniqueRaisesCount?: number;
   featured?: boolean;
   accentColor?: 'pink' | 'blue' | 'mint' | 'acid';
   isCloud?: boolean;

@@ -1,20 +1,32 @@
-import { Globe, Lock, LogOut, Pencil } from 'lucide-react';
+import { Globe, Lock, LogOut, Pencil, UserCheck, UserPlus } from 'lucide-react';
 import { formatMonthYear } from '../lib/slangLogic';
 import { ProfileStats, UserProfile } from '../types/slang';
+import { XpProfile } from '../types/xp';
 import { Button } from './Button';
+import { RoleBadge } from './RoleBadge';
 
 interface ProfileHeaderProps {
   profile: UserProfile;
+  xpProfile?: XpProfile | null;
   stats: ProfileStats;
   isOwner: boolean;
+  canFollow?: boolean;
+  isFollowing?: boolean;
+  followBusy?: boolean;
+  onToggleFollow?: () => void;
   onEditClick?: () => void;
   onSignOutClick?: () => void;
 }
 
 export function ProfileHeader({
   profile,
+  xpProfile,
   stats,
   isOwner,
+  canFollow = false,
+  isFollowing = false,
+  followBusy = false,
+  onToggleFollow,
   onEditClick,
   onSignOutClick,
 }: ProfileHeaderProps) {
@@ -54,9 +66,19 @@ export function ProfileHeader({
                 <span>Joined {formatMonthYear(profile.joinedAt)}</span>
               </div>
 
-              <h1 className="mt-2 font-display text-3xl sm:text-5xl leading-none tracking-tight text-[#080808] dark:text-[#F8F7EF] break-all">
-                @{profile.username}
-              </h1>
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                <h1 className="font-display text-3xl sm:text-5xl leading-none tracking-tight text-[#080808] dark:text-[#F8F7EF] break-all">
+                  @{profile.username}
+                </h1>
+                {xpProfile && (
+                  <RoleBadge
+                    level={xpProfile.level}
+                    title={xpProfile.activeRoleTitle}
+                    isCustom={Boolean(xpProfile.customRoleTitle && xpProfile.customRoleUnlocked)}
+                    size="md"
+                  />
+                )}
+              </div>
 
               {profile.bio ? (
                 <p className="mt-3 max-w-xl text-sm sm:text-base leading-relaxed text-[#080808]/85 dark:text-[#F8F7EF]/85">
@@ -72,57 +94,87 @@ export function ProfileHeader({
             </div>
           </div>
 
-          {isOwner && (
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              {onEditClick && (
-                <Button variant="primary" size="md" onClick={onEditClick}>
-                  <Pencil className="h-4 w-4" />
-                  Edit profile
-                </Button>
-              )}
-              {onSignOutClick && (
-                <Button variant="secondary" size="md" onClick={onSignOutClick}>
-                  <LogOut className="h-4 w-4" />
-                  Sign out
-                </Button>
-              )}
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {isOwner && onEditClick && (
+              <Button variant="primary" size="md" onClick={onEditClick}>
+                <Pencil className="h-4 w-4" />
+                Edit profile
+              </Button>
+            )}
+            {isOwner && onSignOutClick && (
+              <Button variant="secondary" size="md" onClick={onSignOutClick}>
+                <LogOut className="h-4 w-4" />
+                Sign out
+              </Button>
+            )}
+            {!isOwner && canFollow && onToggleFollow && (
+              <Button
+                type="button"
+                variant={isFollowing ? 'secondary' : 'primary'}
+                size="md"
+                disabled={followBusy}
+                onClick={onToggleFollow}
+              >
+                {isFollowing ? (
+                  <>
+                    <UserCheck className="h-4 w-4" />
+                    {followBusy ? 'Updating...' : 'Following'}
+                  </>
+                ) : (
+                  <>
+                    <UserPlus className="h-4 w-4" />
+                    {followBusy ? 'Updating...' : 'Follow'}
+                  </>
+                )}
+              </Button>
+            )}
+          </div>
         </div>
 
         {/* Statistics strip */}
-        <dl className="mt-10 grid grid-cols-1 sm:grid-cols-3 border-2 border-[#080808] dark:border-[#F8F7EF]/25 bg-[#FFFFFF] dark:bg-[#252525] divide-y-2 sm:divide-y-0 sm:divide-x-2 divide-[#080808] dark:divide-[#F8F7EF]/20">
-          <div className="px-6 py-5">
+        <dl className="mt-10 grid grid-cols-2 lg:grid-cols-4 border-2 border-[#080808] dark:border-[#F8F7EF]/25 bg-[#FFFFFF] dark:bg-[#252525] divide-y-2 lg:divide-y-0 lg:divide-x-2 divide-[#080808] dark:divide-[#F8F7EF]/20">
+          <div className="px-5 py-4 sm:px-6 sm:py-5">
+            <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
+              Lifetime XP
+            </dt>
+            <dd
+              className="mt-1.5 font-display text-2xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F1F56A]"
+              data-testid="stat-xp"
+            >
+              {(xpProfile?.xp ?? 0).toLocaleString()}
+            </dd>
+          </div>
+          <div className="px-5 py-4 sm:px-6 sm:py-5">
+            <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
+              Followers
+            </dt>
+            <dd
+              className="mt-1.5 font-display text-2xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F8F7EF]"
+              data-testid="stat-followers"
+            >
+              {(xpProfile?.followersCount ?? 0).toLocaleString()}
+            </dd>
+          </div>
+          <div className="px-5 py-4 sm:px-6 sm:py-5">
             <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
               Slang published
             </dt>
             <dd
-              className="mt-1.5 font-display text-3xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F1F56A]"
+              className="mt-1.5 font-display text-2xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F8F7EF]"
               data-testid="stat-published"
             >
               {stats.publishedCount.toLocaleString()}
             </dd>
           </div>
-          <div className="px-6 py-5">
+          <div className="px-5 py-4 sm:px-6 sm:py-5">
             <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
               Total raises received
             </dt>
             <dd
-              className="mt-1.5 font-display text-3xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F8F7EF]"
+              className="mt-1.5 font-display text-2xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F8F7EF]"
               data-testid="stat-votes"
             >
               {stats.totalVotesReceived.toLocaleString()}
-            </dd>
-          </div>
-          <div className="px-6 py-5">
-            <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
-              Community contributions
-            </dt>
-            <dd
-              className="mt-1.5 font-display text-3xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F8F7EF]"
-              data-testid="stat-contributions"
-            >
-              {stats.contributionsCount.toLocaleString()}
             </dd>
           </div>
         </dl>

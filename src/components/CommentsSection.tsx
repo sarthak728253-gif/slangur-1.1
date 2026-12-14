@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { CornerDownRight, LogIn, MessageSquare, Trash2 } from 'lucide-react';
 import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { toIsoDate, useSlang } from '../context/SlangContext';
+import { useXp } from '../context/XpContext';
 import { db } from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
 import {
@@ -13,6 +14,7 @@ import {
 import { CommentRecord, SlangEntry } from '../types/slang';
 import { Button } from './Button';
 import { editorialInputClass } from './FormField';
+import { RoleBadge } from './RoleBadge';
 
 interface CommentsSectionProps {
   entry: SlangEntry;
@@ -27,6 +29,7 @@ export function CommentsSection({ entry }: CommentsSectionProps) {
     postComment,
     deleteComment,
   } = useSlang();
+  const { getXpProfileByUid, getXpProfileByUsername } = useXp();
 
   const [rawComments, setRawComments] = useState<CommentRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -260,13 +263,27 @@ export function CommentsSection({ entry }: CommentsSectionProps) {
                 {/* Parent Comment */}
                 <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Link
                         to={`/profile/${comment.authorUsername}`}
                         className="font-bold text-[#080808] dark:text-[#F1F56A] hover:underline underline-offset-4"
                       >
                         @{comment.authorUsername}
                       </Link>
+                      {(() => {
+                        const authorXp =
+                          getXpProfileByUid(comment.authorUid) ??
+                          getXpProfileByUsername(comment.authorUsername);
+                        return authorXp ? (
+                          <RoleBadge
+                            level={authorXp.level}
+                            title={authorXp.activeRoleTitle}
+                            isCustom={Boolean(
+                              authorXp.customRoleTitle && authorXp.customRoleUnlocked
+                            )}
+                          />
+                        ) : null;
+                      })()}
                       <span aria-hidden="true" className="text-[#080808]/40 dark:text-[#F8F7EF]/40">
                         ·
                       </span>
@@ -390,13 +407,27 @@ export function CommentsSection({ entry }: CommentsSectionProps) {
                     {replies.map((reply) => (
                       <div key={reply.id} className="space-y-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <Link
                               to={`/profile/${reply.authorUsername}`}
                               className="font-bold text-[#080808] dark:text-[#F1F56A] hover:underline underline-offset-4"
                             >
                               @{reply.authorUsername}
                             </Link>
+                            {(() => {
+                              const replyXp =
+                                getXpProfileByUid(reply.authorUid) ??
+                                getXpProfileByUsername(reply.authorUsername);
+                              return replyXp ? (
+                                <RoleBadge
+                                  level={replyXp.level}
+                                  title={replyXp.activeRoleTitle}
+                                  isCustom={Boolean(
+                                    replyXp.customRoleTitle && replyXp.customRoleUnlocked
+                                  )}
+                                />
+                              ) : null;
+                            })()}
                             <span aria-hidden="true" className="text-[#080808]/40 dark:text-[#F8F7EF]/40">
                               ·
                             </span>

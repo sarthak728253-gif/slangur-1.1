@@ -69,6 +69,83 @@ service cloud.firestore {
         );
     }
 
+    // --- IST (Asia/Kolkata, UTC+05:30) Time & Level Progression Math ---
+    function pad2(n) {
+      return n < 10 ? '0' + string(n) : string(n);
+    }
+
+    function istDateFromTime(ts) {
+      let ist = ts + duration.time(5, 30, 0, 0);
+      return string(ist.year()) + '-' + pad2(ist.month()) + '-' + pad2(ist.day());
+    }
+
+    function isValidDateString(s) {
+      return s is string && s.matches('^20[2-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    function levelForXp(xp) {
+      return xp >= 10000 ? 7
+        : xp >= 5000 ? 6
+        : xp >= 2000 ? 5
+        : xp >= 800 ? 4
+        : xp >= 300 ? 3
+        : xp >= 100 ? 2
+        : 1;
+    }
+
+    function defaultRoleForLevel(lvl) {
+      return lvl == 7 ? 'Hall of Fame'
+        : lvl == 6 ? 'Slang Legend'
+        : lvl == 5 ? 'Trendsetter'
+        : lvl == 4 ? 'Culture Contributor'
+        : lvl == 3 ? 'Wordsmith'
+        : lvl == 2 ? 'Slang Explorer'
+        : 'Newbie';
+    }
+
+    function unlockedLevelsForLevel(lvl) {
+      return lvl == 7 ? [1, 2, 3, 4, 5, 6, 7]
+        : lvl == 6 ? [1, 2, 3, 4, 5, 6]
+        : lvl == 5 ? [1, 2, 3, 4, 5]
+        : lvl == 4 ? [1, 2, 3, 4]
+        : lvl == 3 ? [1, 2, 3]
+        : lvl == 2 ? [1, 2]
+        : [1];
+    }
+
+    function isInauguralEditorialSlangId(slangId) {
+      return slangId in [
+        'slg_delulu',
+        'slg_rizz',
+        'slg_cooked',
+        'slg_nocap',
+        'slg_ate',
+        'slg_lore',
+        'slg_sidequest',
+        'slg_aura',
+        'slg_glazing',
+        'slg_touchgrass',
+        'slg_greenflag',
+        'slg_lockin',
+        'slg_mainchar',
+        'slg_bedrot'
+      ];
+    }
+
+    function isValidCustomRoleTitle(title) {
+      return title is string
+        && (
+          title == ''
+          || (
+            title.size() >= 2
+            && title.size() <= 20
+            && title.matches('^[a-zA-Z0-9 .\'\\-&!]+$')
+            && !title.lower().matches('.*(admin|moderator|staff|official|slangur|founder|owner|system|support|verified|developer|script|fuck|shit|bitch|cunt|nigger|nigga|faggot|retard|nazi|hitler|porn).*')
+            && !title.lower().matches('.*(^|[^a-z0-9])mod($|[^a-z0-9]).*')
+          )
+        );
+    }
+
     // --- Validation Blueprints (Anti-Update-Gap) ---
     function isValidProfile(data) {
       return data.keys().hasAll([
@@ -149,18 +226,19 @@ service cloud.firestore {
           'imageCaption',
           'accentColor',
           'score',
+          'uniqueRaisesCount',
           'createdAt',
           'updatedAt'
         ])
         && data.slug is string
-        && data.slug.size() >= 2
+        && data.slug.size() >= 1
         && data.slug.size() <= 60
         && data.slug.matches('^[a-z0-9-]+$')
         && data.term is string
         && data.term.size() >= 2
         && data.term.size() <= 40
         && data.termLower is string
-        && data.termLower.size() >= 2
+        && data.termLower.size() >= 1
         && data.termLower.size() <= 40
         && data.definition is string
         && data.definition.size() >= 10
@@ -178,6 +256,7 @@ service cloud.firestore {
         && data.imageCaption.size() <= 140
         && isValidAccent(data.accentColor)
         && data.score is int
+        && (!('uniqueRaisesCount' in data) || (data.uniqueRaisesCount is int && data.uniqueRaisesCount >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -192,6 +271,234 @@ service cloud.firestore {
         && data.slangId == slangId
         && (data.direction == 'up' || data.direction == 'down')
         && data.updatedAt is timestamp;
+    }
+
+    function isValidXpProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'username',
+          'avatarUrl',
+          'xp',
+          'level',
+          'unlockedLevels',
+          'defaultRole',
+          'customRoleTitle',
+          'activeRoleTitle',
+          'customRoleUnlocked',
+          'weeklyXp',
+          'weeklyPeriodKey',
+          'monthlyXp',
+          'monthlyPeriodKey',
+          'lastLoginRewardDate',
+          'followersCount',
+          'lifetimeUniqueFollowers',
+          'lastCelebratedLevel',
+          'lastEventId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'username',
+          'avatarUrl',
+          'xp',
+          'level',
+          'unlockedLevels',
+          'defaultRole',
+          'customRoleTitle',
+          'activeRoleTitle',
+          'customRoleUnlocked',
+          'weeklyXp',
+          'weeklyPeriodKey',
+          'monthlyXp',
+          'monthlyPeriodKey',
+          'lastLoginRewardDate',
+          'followersCount',
+          'lifetimeUniqueFollowers',
+          'lastCelebratedLevel',
+          'lastEventId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.username is string
+        && data.username.size() >= 3
+        && data.username.size() <= 24
+        && data.username.matches('^[a-zA-Z0-9._-]+$')
+        && isValidImageUrl(data.avatarUrl)
+        && data.xp is int
+        && data.xp >= 0
+        && data.level is int
+        && data.level >= 1
+        && data.level <= 7
+        && data.level == levelForXp(data.xp)
+        && data.unlockedLevels == unlockedLevelsForLevel(data.level)
+        && data.defaultRole == defaultRoleForLevel(data.level)
+        && isValidCustomRoleTitle(data.customRoleTitle)
+        && (data.level >= 4 || data.customRoleTitle == '')
+        && data.customRoleUnlocked == (data.level >= 4)
+        && data.activeRoleTitle == (
+          data.level >= 4 && data.customRoleTitle != ''
+            ? data.customRoleTitle
+            : data.defaultRole
+        )
+        && data.weeklyXp is int
+        && data.weeklyXp >= 0
+        && data.weeklyPeriodKey is string
+        && data.weeklyPeriodKey.matches('^20[2-9][0-9]-W(0[1-9]|[1-4][0-9]|5[0-3])$')
+        && data.monthlyXp is int
+        && data.monthlyXp >= 0
+        && data.monthlyPeriodKey is string
+        && data.monthlyPeriodKey.matches('^20[2-9][0-9]-(0[1-9]|1[0-2])$')
+        && data.lastLoginRewardDate is string
+        && (data.lastLoginRewardDate == '' || isValidDateString(data.lastLoginRewardDate))
+        && data.followersCount is int
+        && data.followersCount >= 0
+        && data.lifetimeUniqueFollowers is int
+        && data.lifetimeUniqueFollowers >= 0
+        && data.lastCelebratedLevel is int
+        && data.lastCelebratedLevel >= 1
+        && data.lastCelebratedLevel <= data.level
+        && data.lastEventId is string
+        && (data.lastEventId == '' || isValidId(data.lastEventId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidXpEvent(data, eventId) {
+      return data.keys().hasAll([
+          'eventId',
+          'targetUid',
+          'actorUid',
+          'type',
+          'amount',
+          'referenceId',
+          'istDate',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'eventId',
+          'targetUid',
+          'actorUid',
+          'type',
+          'amount',
+          'referenceId',
+          'istDate',
+          'createdAt'
+        ])
+        && isValidId(data.eventId)
+        && data.eventId == eventId
+        && isValidId(data.targetUid)
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.type in [
+          'publish_slang',
+          'share_slang',
+          'slang_shared',
+          'raise_milestone',
+          'daily_challenge',
+          'daily_login',
+          'follower_milestone'
+        ]
+        && data.amount is int
+        && data.amount >= 5
+        && data.amount <= 50
+        && isValidId(data.referenceId)
+        && isValidDateString(data.istDate)
+        && data.createdAt == request.time;
+    }
+
+    function isValidXpTransaction(data, txId) {
+      return data.keys().hasAll([
+          'uid',
+          'eventId',
+          'type',
+          'amount',
+          'reason',
+          'referenceId',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'eventId',
+          'type',
+          'amount',
+          'reason',
+          'referenceId',
+          'createdAt'
+        ])
+        && isValidId(data.uid)
+        && isValidId(data.eventId)
+        && data.eventId == txId
+        && data.type in [
+          'publish_slang',
+          'share_slang',
+          'slang_shared',
+          'raise_milestone',
+          'daily_challenge',
+          'daily_login',
+          'follower_milestone'
+        ]
+        && data.amount is int
+        && data.amount >= 5
+        && data.amount <= 50
+        && data.reason is string
+        && data.reason.size() >= 3
+        && data.reason.size() <= 140
+        && isValidId(data.referenceId)
+        && data.createdAt == request.time;
+    }
+
+    function matchesXpEvent(tx, ev) {
+      return ev.targetUid == tx.uid
+        && ev.amount == tx.amount
+        && ev.type == tx.type;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'uid',
+          'kind',
+          'title',
+          'message',
+          'xpAmount',
+          'levelUnlocked',
+          'linkTo',
+          'read',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'kind',
+          'title',
+          'message',
+          'xpAmount',
+          'levelUnlocked',
+          'linkTo',
+          'read',
+          'createdAt'
+        ])
+        && isValidId(data.uid)
+        && data.kind in ['xp', 'level_up', 'custom_role_unlock', 'milestone']
+        && data.title is string
+        && data.title.size() >= 2
+        && data.title.size() <= 80
+        && data.message is string
+        && data.message.size() >= 3
+        && data.message.size() <= 220
+        && data.xpAmount is int
+        && data.xpAmount >= 0
+        && data.xpAmount <= 50
+        && data.levelUnlocked is int
+        && data.levelUnlocked >= 0
+        && data.levelUnlocked <= 7
+        && data.linkTo is string
+        && data.linkTo.size() >= 1
+        && data.linkTo.size() <= 160
+        && data.linkTo.matches('^/.*$')
+        && data.read is bool
+        && data.createdAt is timestamp;
     }
 
     function isValidComment(data) {
@@ -219,7 +526,7 @@ service cloud.firestore {
         ])
         && isValidId(data.slangId)
         && data.slangSlug is string
-        && data.slangSlug.size() >= 2
+        && data.slangSlug.size() >= 1
         && data.slangSlug.size() <= 60
         && data.slangSlug.matches('^[a-z0-9-]+$')
         && data.slangTerm is string
@@ -290,25 +597,212 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Atomic Raise/Drag score verification against caller's vote doc
+    // Atomic Raise/Drag score + uniqueRaisers verification against caller's vote doc
     function isAtomicVoteScoreUpdate(slangId) {
-      let votePath = /databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId);
-      let hadVote = exists(votePath);
-      let hasVoteAfter = existsAfter(votePath);
+      let hadVote = exists(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId));
+      let hasVoteAfter = existsAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId));
       let delta = incoming().score - existing().score;
+      let prevUnique = ('uniqueRaisesCount' in existing()) ? existing().uniqueRaisesCount : 0;
+      let nextUnique = ('uniqueRaisesCount' in incoming()) ? incoming().uniqueRaisesCount : prevUnique;
+      let becomingRaise = (!hadVote && hasVoteAfter && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'up')
+        || (hadVote && hasVoteAfter && get(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'down' && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'up');
+      let uniqueCountValid = (
+        becomingRaise
+          && !exists(/databases/$(database)/documents/slang/$(slangId)/uniqueRaisers/$(request.auth.uid))
+          && existsAfter(/databases/$(database)/documents/slang/$(slangId)/uniqueRaisers/$(request.auth.uid))
+          && nextUnique == prevUnique + 1
+      ) || (
+        (!becomingRaise || exists(/databases/$(database)/documents/slang/$(slangId)/uniqueRaisers/$(request.auth.uid)))
+          && nextUnique == prevUnique
+      );
 
-      return (!hadVote && hasVoteAfter && (
-          (delta == 1 && getAfter(votePath).data.direction == 'up') ||
-          (delta == -1 && getAfter(votePath).data.direction == 'down')
-        ))
-        || (hadVote && hasVoteAfter && (
-          (delta == 2 && get(votePath).data.direction == 'down' && getAfter(votePath).data.direction == 'up') ||
-          (delta == -2 && get(votePath).data.direction == 'up' && getAfter(votePath).data.direction == 'down')
-        ))
-        || (hadVote && !hasVoteAfter && (
-          (delta == -1 && get(votePath).data.direction == 'up') ||
-          (delta == 1 && get(votePath).data.direction == 'down')
-        ));
+      // Creators cannot raise their own slang
+      return (!becomingRaise || existing().creatorUid != request.auth.uid)
+        && uniqueCountValid
+        && (
+          (!hadVote && hasVoteAfter && (
+            (delta == 1 && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'up') ||
+            (delta == -1 && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'down')
+          ))
+          || (hadVote && hasVoteAfter && (
+            (delta == 2 && get(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'down' && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'up') ||
+            (delta == -2 && get(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'up' && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'down')
+          ))
+          || (hadVote && !hasVoteAfter && (
+            (delta == -1 && get(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'up') ||
+            (delta == 1 && get(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'down')
+          ))
+        );
+    }
+
+    function isAuthorizedXpEventCreate(eventId) {
+      let d = incoming();
+
+      return (
+        // 1. Publish a slang (+50 XP) — atomic with brand-new /slang/{slangId}
+        (
+          d.type == 'publish_slang'
+          && d.amount == 50
+          && eventId == 'publish_' + d.referenceId
+          && d.targetUid == request.auth.uid
+          && !exists(/databases/$(database)/documents/slang/$(d.referenceId))
+          && existsAfter(/databases/$(database)/documents/slang/$(d.referenceId))
+          && getAfter(/databases/$(database)/documents/slang/$(d.referenceId)).data.creatorUid == request.auth.uid
+        )
+        ||
+        // 2. Share a slang (+5 XP once per user per slang)
+        (
+          d.type == 'share_slang'
+          && d.amount == 5
+          && eventId == 'share_' + d.referenceId + '_' + request.auth.uid
+          && d.targetUid == request.auth.uid
+          && (
+            exists(/databases/$(database)/documents/slang/$(d.referenceId))
+            || isInauguralEditorialSlangId(d.referenceId)
+          )
+        )
+        ||
+        // 3. Creator's slang shared by another user (+10 XP once per unique sharer; no self-share)
+        (
+          d.type == 'slang_shared'
+          && d.amount == 10
+          && eventId == 'creator_share_' + d.referenceId + '_' + request.auth.uid
+          && exists(/databases/$(database)/documents/slang/$(d.referenceId))
+          && get(/databases/$(database)/documents/slang/$(d.referenceId)).data.creatorUid == d.targetUid
+          && d.targetUid != request.auth.uid
+          && (
+            exists(/databases/$(database)/documents/xpEvents/$('share_' + d.referenceId + '_' + request.auth.uid))
+            || existsAfter(/databases/$(database)/documents/xpEvents/$('share_' + d.referenceId + '_' + request.auth.uid))
+          )
+        )
+        ||
+        // 4. Slang reached 10 unique raises (+20 XP once per slang; no self-raise)
+        (
+          d.type == 'raise_milestone'
+          && d.amount == 20
+          && eventId == 'raise_milestone_' + d.referenceId
+          && exists(/databases/$(database)/documents/slang/$(d.referenceId))
+          && get(/databases/$(database)/documents/slang/$(d.referenceId)).data.creatorUid == d.targetUid
+          && d.targetUid != request.auth.uid
+          && ('uniqueRaisesCount' in get(/databases/$(database)/documents/slang/$(d.referenceId)).data)
+          && get(/databases/$(database)/documents/slang/$(d.referenceId)).data.uniqueRaisesCount >= 10
+        )
+        ||
+        // 5. Daily login (+5 XP once per IST calendar day)
+        (
+          d.type == 'daily_login'
+          && d.amount == 5
+          && d.istDate == istDateFromTime(request.time)
+          && d.referenceId == d.istDate
+          && eventId == 'daily_login_' + request.auth.uid + '_' + d.istDate
+          && d.targetUid == request.auth.uid
+        )
+        ||
+        // 6. Daily challenge completion (+25 XP once per challenge per IST day, proof-verified)
+        (
+          d.type == 'daily_challenge'
+          && d.amount == 25
+          && d.istDate == istDateFromTime(request.time)
+          && d.targetUid == request.auth.uid
+          && (
+            (
+              eventId == 'challenge_daily_publish_' + d.istDate + '_' + request.auth.uid
+              && exists(/databases/$(database)/documents/slang/$(d.referenceId))
+              && get(/databases/$(database)/documents/slang/$(d.referenceId)).data.creatorUid == request.auth.uid
+              && istDateFromTime(get(/databases/$(database)/documents/slang/$(d.referenceId)).data.createdAt) == d.istDate
+            )
+            || (
+              eventId == 'challenge_daily_share_' + d.istDate + '_' + request.auth.uid
+              && exists(/databases/$(database)/documents/xpEvents/$(d.referenceId))
+              && get(/databases/$(database)/documents/xpEvents/$(d.referenceId)).data.type == 'share_slang'
+              && get(/databases/$(database)/documents/xpEvents/$(d.referenceId)).data.actorUid == request.auth.uid
+              && get(/databases/$(database)/documents/xpEvents/$(d.referenceId)).data.istDate == d.istDate
+            )
+            || (
+              eventId == 'challenge_daily_discuss_' + d.istDate + '_' + request.auth.uid
+              && exists(/databases/$(database)/documents/comments/$(d.referenceId))
+              && get(/databases/$(database)/documents/comments/$(d.referenceId)).data.authorUid == request.auth.uid
+              && istDateFromTime(get(/databases/$(database)/documents/comments/$(d.referenceId)).data.createdAt) == d.istDate
+            )
+          )
+        )
+        ||
+        // 7. Lifetime unique follower milestone (+20 XP at 10, 25, 50, 100, 250)
+        (
+          d.type == 'follower_milestone'
+          && d.amount == 20
+          && d.referenceId in ['10', '25', '50', '100', '250']
+          && eventId == 'follower_milestone_' + d.targetUid + '_' + d.referenceId
+          && exists(/databases/$(database)/documents/xpProfiles/$(d.targetUid))
+          && (
+            (d.referenceId == '10' && get(/databases/$(database)/documents/xpProfiles/$(d.targetUid)).data.lifetimeUniqueFollowers >= 10)
+            || (d.referenceId == '25' && get(/databases/$(database)/documents/xpProfiles/$(d.targetUid)).data.lifetimeUniqueFollowers >= 25)
+            || (d.referenceId == '50' && get(/databases/$(database)/documents/xpProfiles/$(d.targetUid)).data.lifetimeUniqueFollowers >= 50)
+            || (d.referenceId == '100' && get(/databases/$(database)/documents/xpProfiles/$(d.targetUid)).data.lifetimeUniqueFollowers >= 100)
+            || (d.referenceId == '250' && get(/databases/$(database)/documents/xpProfiles/$(d.targetUid)).data.lifetimeUniqueFollowers >= 250)
+          )
+        )
+      );
+    }
+
+    function isValidXpAwardWithEvent(userId, ev) {
+      let delta = ev.amount;
+      let sameWeek = incoming().weeklyPeriodKey == existing().weeklyPeriodKey;
+      let sameMonth = incoming().monthlyPeriodKey == existing().monthlyPeriodKey;
+
+      return ev.targetUid == userId
+        && incoming().xp == existing().xp + delta
+        && incoming().level >= existing().level
+        && incoming().customRoleTitle == existing().customRoleTitle
+        && incoming().username == existing().username
+        && incoming().avatarUrl == existing().avatarUrl
+        && incoming().followersCount == existing().followersCount
+        && incoming().lifetimeUniqueFollowers == existing().lifetimeUniqueFollowers
+        && incoming().lastCelebratedLevel == existing().lastCelebratedLevel
+        && incoming().weeklyXp == (sameWeek ? existing().weeklyXp + delta : delta)
+        && incoming().monthlyXp == (sameMonth ? existing().monthlyXp + delta : delta)
+        && (
+          (ev.type == 'daily_login'
+            && existing().lastLoginRewardDate != ev.istDate
+            && incoming().lastLoginRewardDate == ev.istDate)
+          || (ev.type != 'daily_login'
+            && incoming().lastLoginRewardDate == existing().lastLoginRewardDate)
+        );
+    }
+
+    function isAtomicXpAwardUpdate(userId) {
+      return !exists(/databases/$(database)/documents/xpEvents/$(incoming().lastEventId))
+        && existsAfter(/databases/$(database)/documents/xpEvents/$(incoming().lastEventId))
+        && isValidXpAwardWithEvent(
+          userId,
+          getAfter(/databases/$(database)/documents/xpEvents/$(incoming().lastEventId)).data
+        );
+    }
+
+    function isAtomicFollowerCountUpdate(userId) {
+      let hadFollow = exists(/databases/$(database)/documents/profiles/$(userId)/followers/$(request.auth.uid));
+      let hasFollowAfter = existsAfter(/databases/$(database)/documents/profiles/$(userId)/followers/$(request.auth.uid));
+      let isNewUnique = !exists(/databases/$(database)/documents/profiles/$(userId)/uniqueFollowers/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/profiles/$(userId)/uniqueFollowers/$(request.auth.uid));
+
+      return (
+        (
+          !hadFollow
+          && hasFollowAfter
+          && incoming().followersCount == existing().followersCount + 1
+          && incoming().lifetimeUniqueFollowers == (
+            isNewUnique
+              ? existing().lifetimeUniqueFollowers + 1
+              : existing().lifetimeUniqueFollowers
+          )
+        )
+        || (
+          hadFollow
+          && !hasFollowAfter
+          && incoming().followersCount == existing().followersCount - 1
+          && incoming().lifetimeUniqueFollowers == existing().lifetimeUniqueFollowers
+        )
+      );
     }
 
     // --- Collection Rules ---
@@ -356,6 +850,51 @@ service cloud.firestore {
 
       allow delete: if false;
 
+      // Active followers (supports Follow / Unfollow)
+      match /followers/{followerUid} {
+        allow get: if isValidId(userId) && isValidId(followerUid);
+        allow list: if isSignedIn() && isValidId(userId) && request.query.limit <= 100;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(followerUid)
+          && followerUid == request.auth.uid
+          && userId != request.auth.uid
+          && incoming().keys().hasAll(['followerUid', 'targetUid', 'createdAt'])
+          && incoming().keys().hasOnly(['followerUid', 'targetUid', 'createdAt'])
+          && incoming().followerUid == request.auth.uid
+          && incoming().targetUid == userId
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/profiles/$(userId));
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(followerUid)
+          && followerUid == request.auth.uid;
+      }
+
+      // Permanent unique lifetime followers (prevents follow/unfollow XP farming)
+      match /uniqueFollowers/{followerUid} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(followerUid);
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(followerUid)
+          && followerUid == request.auth.uid
+          && userId != request.auth.uid
+          && incoming().keys().hasAll(['followerUid', 'targetUid', 'createdAt'])
+          && incoming().keys().hasOnly(['followerUid', 'targetUid', 'createdAt'])
+          && incoming().followerUid == request.auth.uid
+          && incoming().targetUid == userId
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/profiles/$(userId)/followers/$(followerUid));
+
+        allow update, delete: if false;
+      }
+
       // Owner-scoped Raise/Drag votes for Firestore slang entries
       match /votes/{slangId} {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(slangId);
@@ -371,21 +910,14 @@ service cloud.firestore {
           && isValidVote(incoming(), userId, slangId)
           && incoming().updatedAt == request.time
           && exists(/databases/$(database)/documents/profiles/$(userId))
+          && exists(/databases/$(database)/documents/slang/$(slangId))
           && (
-            (
-              !exists(/databases/$(database)/documents/slang/$(slangId))
-              && existsAfter(/databases/$(database)/documents/slang/$(slangId))
-              && getAfter(/databases/$(database)/documents/slang/$(slangId)).data.creatorUid == request.auth.uid
-              && getAfter(/databases/$(database)/documents/slang/$(slangId)).data.score == 1
-              && incoming().direction == 'up'
-            )
-            || (
-              exists(/databases/$(database)/documents/slang/$(slangId))
-              && getAfter(/databases/$(database)/documents/slang/$(slangId)).data.score
-                == get(/databases/$(database)/documents/slang/$(slangId)).data.score
-                + (incoming().direction == 'up' ? 1 : -1)
-            )
-          );
+            incoming().direction != 'up'
+            || get(/databases/$(database)/documents/slang/$(slangId)).data.creatorUid != request.auth.uid
+          )
+          && getAfter(/databases/$(database)/documents/slang/$(slangId)).data.score
+            == get(/databases/$(database)/documents/slang/$(slangId)).data.score
+            + (incoming().direction == 'up' ? 1 : -1);
 
         allow update: if isVerifiedUser()
           && isOwner(userId)
@@ -398,6 +930,10 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['direction', 'updatedAt'])
           && incoming().direction != existing().direction
           && exists(/databases/$(database)/documents/slang/$(slangId))
+          && (
+            incoming().direction != 'up'
+            || get(/databases/$(database)/documents/slang/$(slangId)).data.creatorUid != request.auth.uid
+          )
           && getAfter(/databases/$(database)/documents/slang/$(slangId)).data.score
             == get(/databases/$(database)/documents/slang/$(slangId)).data.score
             + (incoming().direction == 'up' ? 2 : -2);
@@ -475,7 +1011,9 @@ service cloud.firestore {
         && isValidId(slangId)
         && isValidSlangEntry(incoming())
         && incoming().creatorUid == request.auth.uid
-        && incoming().score == 1
+        && incoming().score == 0
+        && ('uniqueRaisesCount' in incoming())
+        && incoming().uniqueRaisesCount == 0
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/profiles/$(request.auth.uid));
@@ -488,9 +1026,9 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Atomic Raise / Drag score transition paired with caller's vote doc
+          // Action 1: Atomic Raise / Drag score + uniqueRaisesCount transition
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['score', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['score', 'uniqueRaisesCount', 'updatedAt'])
             && isAtomicVoteScoreUpdate(slangId)
           )
           ||
@@ -511,6 +1049,180 @@ service cloud.firestore {
       allow delete: if isVerifiedUser()
         && isValidId(slangId)
         && (existing().creatorUid == request.auth.uid || isAdmin());
+
+      // Permanent unique raiser markers (immutable; prevents raise/unraise farming)
+      match /uniqueRaisers/{raiserUid} {
+        allow get: if isSignedIn() && isValidId(slangId) && isValidId(raiserUid);
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(slangId)
+          && isValidId(raiserUid)
+          && raiserUid == request.auth.uid
+          && incoming().keys().hasAll(['uid', 'slangId', 'createdAt'])
+          && incoming().keys().hasOnly(['uid', 'slangId', 'createdAt'])
+          && incoming().uid == request.auth.uid
+          && incoming().slangId == slangId
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/slang/$(slangId))
+          && get(/databases/$(database)/documents/slang/$(slangId)).data.creatorUid != request.auth.uid
+          && existsAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId))
+          && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'up';
+
+        allow update, delete: if false;
+      }
+    }
+
+    // Public XP Profiles & Leaderboard Standings (Zero PII)
+    match /xpProfiles/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if request.query.limit <= 100;
+
+      // Every newly initialized user starts at strictly 0 XP, Level 1 Newbie
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidXpProfile(incoming(), userId)
+        && incoming().xp == 0
+        && incoming().level == 1
+        && incoming().unlockedLevels == [1]
+        && incoming().defaultRole == 'Newbie'
+        && incoming().customRoleTitle == ''
+        && incoming().activeRoleTitle == 'Newbie'
+        && incoming().customRoleUnlocked == false
+        && incoming().weeklyXp == 0
+        && incoming().monthlyXp == 0
+        && incoming().lastLoginRewardDate == ''
+        && incoming().followersCount == 0
+        && incoming().lifetimeUniqueFollowers == 0
+        && incoming().lastCelebratedLevel == 1
+        && incoming().lastEventId == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          exists(/databases/$(database)/documents/profiles/$(userId))
+          || existsAfter(/databases/$(database)/documents/profiles/$(userId))
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidXpProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Owner syncing username / avatarUrl changes
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'avatarUrl', 'updatedAt'])
+          )
+          ||
+          // Action 2: Owner customizing or restoring their role title (Level 4+ / 800+ XP ONLY)
+          (
+            isOwner(userId)
+            && existing().level >= 4
+            && existing().xp >= 800
+            && existing().customRoleUnlocked == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['customRoleTitle', 'activeRoleTitle', 'updatedAt'])
+          )
+          ||
+          // Action 3: Owner marking a level-up celebration as seen
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lastCelebratedLevel', 'updatedAt'])
+            && incoming().lastCelebratedLevel >= existing().lastCelebratedLevel
+            && incoming().lastCelebratedLevel <= existing().level
+          )
+          ||
+          // Action 4: Atomic follower count update paired with /profiles/{userId}/followers/{callerUid}
+          (
+            userId != request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'followersCount',
+              'lifetimeUniqueFollowers',
+              'updatedAt'
+            ])
+            && isAtomicFollowerCountUpdate(userId)
+          )
+          ||
+          // Action 5: Atomic XP award paired with a verified new /xpEvents/{eventId}
+          (
+            incoming().lastEventId != ''
+            && incoming().lastEventId != existing().lastEventId
+            && isAtomicXpAwardUpdate(userId)
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // Immutable Deterministic XP Event Ledger (Zero Forgery / Zero Double-Claim)
+    match /xpEvents/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId);
+      allow list: if isSignedIn()
+        && existing().actorUid == request.auth.uid
+        && request.query.limit <= 100;
+
+      allow create: if isVerifiedUser()
+        && isValidId(eventId)
+        && isValidXpEvent(incoming(), eventId)
+        && isAuthorizedXpEventCreate(eventId);
+
+      allow update, delete: if false;
+    }
+
+    // Immutable XP Reward History (Owner-readable only; never editable or deletable)
+    match /xpTransactions/{transactionId} {
+      allow get: if isSignedIn()
+        && isValidId(transactionId)
+        && (existing().uid == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn()
+        && existing().uid == request.auth.uid
+        && request.query.limit <= 100;
+
+      allow create: if isVerifiedUser()
+        && isValidId(transactionId)
+        && isValidXpTransaction(incoming(), transactionId)
+        && !exists(/databases/$(database)/documents/xpEvents/$(transactionId))
+        && existsAfter(/databases/$(database)/documents/xpEvents/$(transactionId))
+        && matchesXpEvent(incoming(), getAfter(/databases/$(database)/documents/xpEvents/$(transactionId)).data);
+
+      allow update, delete: if false;
+    }
+
+    // User-Scoped In-App Notifications
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn()
+        && isValidId(notificationId)
+        && existing().uid == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().uid == request.auth.uid
+        && request.query.limit <= 50;
+
+      allow create: if isVerifiedUser()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().read == false
+        && incoming().createdAt == request.time
+        && (
+          incoming().uid == request.auth.uid
+          || (
+            exists(/databases/$(database)/documents/xpProfiles/$(incoming().uid))
+            && getAfter(/databases/$(database)/documents/xpProfiles/$(incoming().uid)).data.lastEventId
+              != get(/databases/$(database)/documents/xpProfiles/$(incoming().uid)).data.lastEventId
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(notificationId)
+        && existing().uid == request.auth.uid
+        && isValidNotification(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+        && incoming().read == true;
+
+      allow delete: if false;
     }
 
     // Threaded Comments & Replies

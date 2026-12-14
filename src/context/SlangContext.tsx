@@ -40,6 +40,21 @@ import {
   validateUsername,
 } from '../lib/slangLogic';
 import {
+  makePublishEventId,
+  makeRaiseMilestoneEventId,
+  RAISE_MILESTONE_THRESHOLD,
+  XP_REWARDS,
+} from '../lib/xpLogic';
+import { getSyncedNow, syncServerTime } from '../lib/serverTime';
+import {
+  buildInitialXpProfilePayload,
+  ensureXpProfileExists,
+  fetchFreshXpProfile,
+  parseXpProfileDoc,
+  stageXpAwardOnBatch,
+} from '../lib/xpWriter';
+import { XpProfile } from '../types/xp';
+import {
   CommentRecord,
   ReportRecord,
   ReportStatus,
@@ -82,6 +97,7 @@ interface SlangContextValue {
   voteOnSlang: (slangId: string, direction: VoteDirection) => Promise<void>;
   submitSlang: (input: SlangSubmissionInput) => Promise<{
     entry?: SlangEntry;
+    xpAwarded?: number;
     validation: ValidationResult;
   }>;
   reportSlang: (slangId: string, reason: string, details: string) => Promise<boolean>;
@@ -245,7 +261,8 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
             createdAt: toIsoDate(d.createdAt),
             imageUrl: d.imageUrl ? String(d.imageUrl) : undefined,
             imageCaption: d.imageCaption ? String(d.imageCaption) : undefined,
-            score: typeof d.score === 'number' ? d.score : 1,
+            score: typeof d.score === 'number' ? d.score : 0,
+            uniqueRaisesCount: typeof d.uniqueRaisesCount === 'number' ? d.uniqueRaisesCount : 0,
             accentColor: (d.accentColor as SlangEntry['accentColor']) ?? 'pink',
             isCloud: true,
           };
@@ -597,16 +614,22 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         createdAt: serverTimestamp(),
       });
 
+      const safeAvatarUrl = sanitizeImageUrl(firebaseUser.photoURL);
       batch.set(profileRef, {
         uid: firebaseUser.uid,
         username: cleanUsername,
         usernameLower,
         bio: input.bio.trim().slice(0, 180),
-        avatarUrl: sanitizeImageUrl(firebaseUser.photoURL),
+        avatarUrl: safeAvatarUrl,
         isPublic: input.isPublic,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+
+      batch.set(
+        doc(db, 'xpProfiles', firebaseUser.uid),
+        buildInitialXpProfilePayload(firebaseUser.uid, cleanUsername, safeAvatarUrl)
+      );
 
       try {
         await batch.commit();
@@ -632,6 +655,11 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       if (!target) return;
 
       if (target.isCloud) {
+        // Users cannot raise their own slang
+        if (direction === 'up' && target.creatorUid === firebaseUser.uid) {
+          return;
+        }
+
         const currentVote = cloudVotes[slangId];
         const { nextVote, nextScore } = applyVoteTransition(
           currentVote,
@@ -639,12 +667,30 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
           target.score
         );
 
+        const becomingRaise = nextVote === 'up' && currentVote !== 'up';
+        const prevUnique = target.uniqueRaisesCount ?? 0;
+        let isFirstUniqueRaise = false;
+
+        if (becomingRaise) {
+          try {
+            const uniqueSnap = await getDoc(
+              doc(db, 'slang', slangId, 'uniqueRaisers', firebaseUser.uid)
+            );
+            isFirstUniqueRaise = !uniqueSnap.exists();
+          } catch {
+            isFirstUniqueRaise = false;
+          }
+        }
+
+        const nextUnique = isFirstUniqueRaise ? prevUnique + 1 : prevUnique;
+
         const batch = writeBatch(db);
         const slangRef = doc(db, 'slang', slangId);
         const voteRef = doc(db, 'profiles', firebaseUser.uid, 'votes', slangId);
 
         batch.update(slangRef, {
           score: nextScore,
+          uniqueRaisesCount: nextUnique,
           updatedAt: serverTimestamp(),
         });
 
@@ -659,10 +705,57 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
           batch.delete(voteRef);
         }
 
+        if (isFirstUniqueRaise) {
+          batch.set(doc(db, 'slang', slangId, 'uniqueRaisers', firebaseUser.uid), {
+            uid: firebaseUser.uid,
+            slangId,
+            createdAt: serverTimestamp(),
+          });
+        }
+
         try {
           await batch.commit();
         } catch (error) {
           handleFirestoreError(error, OperationType.UPDATE, `slang/${slangId}`);
+        }
+
+        // Check 10-unique-raises milestone (+20 XP once per slang to original creator)
+        if (
+          isFirstUniqueRaise &&
+          nextUnique >= RAISE_MILESTONE_THRESHOLD &&
+          target.creatorUid &&
+          target.creatorUid !== firebaseUser.uid
+        ) {
+          try {
+            const milestoneEventId = makeRaiseMilestoneEventId(slangId);
+            const [existingEvent, creatorXpSnap] = await Promise.all([
+              getDoc(doc(db, 'xpEvents', milestoneEventId)),
+              getDoc(doc(db, 'xpProfiles', target.creatorUid)),
+            ]);
+            if (!existingEvent.exists() && creatorXpSnap.exists()) {
+              const creatorXpProfile = parseXpProfileDoc(
+                creatorXpSnap.id,
+                creatorXpSnap.data() as Record<string, unknown>
+              );
+              const rewardBatch = writeBatch(db);
+              stageXpAwardOnBatch(rewardBatch, {
+                targetProfile: creatorXpProfile,
+                actorUid: firebaseUser.uid,
+                eventId: milestoneEventId,
+                type: 'raise_milestone',
+                amount: XP_REWARDS.raise_milestone,
+                referenceId: slangId,
+                reason: `Your slang "${target.term}" reached 10 unique raises`,
+                notificationTitle: '+20 XP — 10 Raises Milestone',
+                notificationMessage: `Your slang "${target.term}" reached 10 unique raises! +20 XP`,
+                notificationKind: 'milestone',
+                notificationLinkTo: `/slang/${target.slug}`,
+              });
+              await rewardBatch.commit();
+            }
+          } catch {
+            // Non-fatal: vote already succeeded; milestone may already have been claimed concurrently
+          }
         }
       } else {
         const currentVote = editorialVotes[slangId];
@@ -720,14 +813,23 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       const accentColor = ACCENT_CYCLE[entries.length % ACCENT_CYCLE.length];
       const safeImageUrl = sanitizeImageUrl(input.imageUrl);
 
-      const batch = writeBatch(db);
-      const slangRef = doc(db, 'slang', slangId);
-      const voteRef = doc(db, 'profiles', firebaseUser.uid, 'votes', slangId);
+      const cleanTerm = input.term.trim().slice(0, 40);
+      const termLower = normalizeTerm(input.term).slice(0, 40) || uniqueSlug.slice(0, 40);
 
-      batch.set(slangRef, {
+      await syncServerTime();
+      const now = getSyncedNow();
+
+      const xpProfile = await ensureXpProfileExists(
+        firebaseUser.uid,
+        ownProfile.username,
+        ownProfile.avatarUrl,
+        now
+      );
+
+      const slangPayload = {
         slug: uniqueSlug,
-        term: input.term.trim().slice(0, 40),
-        termLower: normalizeTerm(input.term).slice(0, 40),
+        term: cleanTerm,
+        termLower,
         definition: input.definition.trim().slice(0, 300),
         example: (input.example ?? '').trim().slice(0, 200),
         category: input.category as SlangCategory,
@@ -736,28 +838,67 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         imageUrl: safeImageUrl,
         imageCaption: (input.imageCaption ?? '').trim().slice(0, 140),
         accentColor,
-        score: 1,
+        score: 0,
+        uniqueRaisesCount: 0,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
 
-      batch.set(voteRef, {
-        uid: firebaseUser.uid,
-        slangId,
-        direction: 'up',
-        updatedAt: serverTimestamp(),
-      });
+      const commitPublishBatch = async (targetXpProfile: XpProfile | null) => {
+        const batch = writeBatch(db);
+        const slangRef = doc(db, 'slang', slangId);
+        batch.set(slangRef, slangPayload);
+
+        if (targetXpProfile) {
+          stageXpAwardOnBatch(batch, {
+            targetProfile: targetXpProfile,
+            actorUid: firebaseUser.uid,
+            eventId: makePublishEventId(slangId),
+            type: 'publish_slang',
+            amount: XP_REWARDS.publish_slang,
+            referenceId: slangId,
+            reason: `Published "${cleanTerm}"`,
+            notificationTitle: '+50 XP — Slang Published',
+            notificationMessage: `You earned 50 XP for publishing "${cleanTerm}"!`,
+            notificationKind: 'xp',
+            notificationLinkTo: `/slang/${uniqueSlug}`,
+            now: getSyncedNow(),
+          });
+        }
+
+        await batch.commit();
+      };
 
       try {
-        await batch.commit();
-      } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, `slang/${slangId}`);
+        await commitPublishBatch(xpProfile);
+      } catch (firstError) {
+        // Retry once if another XP event (such as daily_login) updated xpProfiles concurrently
+        let retriedOk = false;
+        if (xpProfile) {
+          try {
+            const freshXp = await fetchFreshXpProfile(firebaseUser.uid);
+            if (
+              freshXp &&
+              (freshXp.xp !== xpProfile.xp ||
+                freshXp.lastLoginRewardDate !== xpProfile.lastLoginRewardDate ||
+                freshXp.weeklyXp !== xpProfile.weeklyXp)
+            ) {
+              await commitPublishBatch(freshXp);
+              retriedOk = true;
+            }
+          } catch {
+            // Fall through to report the original Firestore error
+          }
+        }
+        if (!retriedOk) {
+          handleFirestoreError(firstError, OperationType.CREATE, `slang/${slangId}`);
+        }
       }
 
       const createdEntry: SlangEntry = {
         id: slangId,
         slug: uniqueSlug,
-        term: input.term.trim().slice(0, 40),
+        term: cleanTerm,
         definition: input.definition.trim().slice(0, 300),
         example: input.example?.trim() || undefined,
         category: input.category as SlangCategory,
@@ -767,11 +908,16 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         imageUrl: safeImageUrl || undefined,
         imageCaption: input.imageCaption?.trim() || undefined,
         accentColor,
-        score: 1,
+        score: 0,
+        uniqueRaisesCount: 0,
         isCloud: true,
       };
 
-      return { entry: createdEntry, validation };
+      return {
+        entry: createdEntry,
+        xpAwarded: xpProfile ? XP_REWARDS.publish_slang : 0,
+        validation,
+      };
     },
     [firebaseUser, ownProfile, entries, openAuthModal]
   );
@@ -1017,6 +1163,19 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         isPublic: updates.isPublic,
         updatedAt: serverTimestamp(),
       });
+
+      try {
+        const xpSnap = await getDoc(doc(db, 'xpProfiles', firebaseUser.uid));
+        if (xpSnap.exists()) {
+          batch.update(doc(db, 'xpProfiles', firebaseUser.uid), {
+            username: cleanUsername,
+            avatarUrl: nextAvatar,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Skip XP sync if unavailable
+      }
 
       if (cleanUsername !== ownProfile.username) {
         cloudEntries

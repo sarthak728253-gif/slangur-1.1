@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { LogIn, Menu, Search, Shield, User, X } from 'lucide-react';
+import { LogIn, Menu, Search, Shield, Trophy, User, X } from 'lucide-react';
 import { useSlang } from '../context/SlangContext';
 import { filterAndSortSlang } from '../lib/slangLogic';
 import { EditorialModal } from './EditorialModal';
+import { NotificationBell } from './NotificationBell';
 import { SearchBar } from './SearchBar';
 import { ThemeSwitcher } from './ThemeSwitcher';
 
@@ -70,6 +71,12 @@ export function Navbar() {
               <NavLink to="/explore" className={navLinkClass}>
                 Explore
               </NavLink>
+              <NavLink to="/leaderboard" className={navLinkClass}>
+                <span className="inline-flex items-center gap-1.5">
+                  <Trophy className="h-3.5 w-3.5" />
+                  Leaderboard
+                </span>
+              </NavLink>
               {isAdmin && (
                 <NavLink to="/admin" className={navLinkClass}>
                   <span className="inline-flex items-center gap-1.5">
@@ -105,6 +112,8 @@ export function Navbar() {
               <div className="hidden sm:block">
                 <ThemeSwitcher />
               </div>
+
+              {firebaseUser && currentUser && <NotificationBell />}
 
               {firebaseUser && currentUser ? (
                 <Link
@@ -180,6 +189,20 @@ export function Navbar() {
                 }
               >
                 Explore
+              </NavLink>
+              <NavLink
+                to="/leaderboard"
+                onClick={() => setMobileMenuOpen(false)}
+                className={({ isActive }) =>
+                  `flex items-center gap-2 px-3 py-2.5 text-base font-display tracking-tight ${
+                    isActive
+                      ? 'bg-[#F1F56A] text-[#080808]'
+                      : 'text-[#080808] dark:text-[#F8F7EF]'
+                  }`
+                }
+              >
+                <Trophy className="h-4 w-4" />
+                Leaderboard
               </NavLink>
               <NavLink
                 to="/submit"

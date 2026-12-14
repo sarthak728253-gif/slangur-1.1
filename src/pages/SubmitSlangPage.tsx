@@ -51,6 +51,7 @@ export function SubmitSlangPage() {
   const [duplicateSlug, setDuplicateSlug] = useState<string | undefined>(undefined);
   const [submitting, setSubmitting] = useState(false);
   const [publishedEntry, setPublishedEntry] = useState<SlangEntry | null>(null);
+  const [publishedXpAwarded, setPublishedXpAwarded] = useState<number>(0);
 
   const trimmedImage = imageUrl.trim();
   const hasValidImage = isValidEditorialImageUrl(trimmedImage);
@@ -137,6 +138,11 @@ export function SubmitSlangPage() {
       setErrors({});
       setDuplicateSlug(undefined);
       setPublishedEntry(result.entry);
+      setPublishedXpAwarded(result.xpAwarded ?? 0);
+    } catch {
+      setErrors({
+        general: 'Could not publish right now. Please refresh and try again.',
+      });
     } finally {
       setSubmitting(false);
     }
@@ -151,6 +157,7 @@ export function SubmitSlangPage() {
     setErrors({});
     setDuplicateSlug(undefined);
     setPublishedEntry(null);
+    setPublishedXpAwarded(0);
   };
 
   if (publishedEntry) {
@@ -158,9 +165,16 @@ export function SubmitSlangPage() {
       <section className="min-h-[75vh] bg-[#F1F56A] dark:bg-[#101010] flex items-center">
         <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8 py-16 sm:py-24 w-full">
           <div className="border-2 border-[#080808] dark:border-[#F1F56A] bg-[#FFFFFF] dark:bg-[#1C1C1C] p-8 sm:p-12 editorial-shadow">
-            <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-[0.14em] text-[#080808] dark:text-[#F1F56A]">
-              <CheckCircle2 className="h-4 w-4 text-[#E95B9C]" />
-              Published Live
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-[0.14em] text-[#080808] dark:text-[#F1F56A]">
+                <CheckCircle2 className="h-4 w-4 text-[#E95B9C]" />
+                Published Live
+              </div>
+              {publishedXpAwarded > 0 && (
+                <span className="border-2 border-[#080808] bg-[#A6DDAA] px-2.5 py-0.5 font-mono text-xs font-bold text-[#080808]">
+                  +{publishedXpAwarded} XP EARNED
+                </span>
+              )}
             </div>
 
             <h1 className="mt-4 font-display text-4xl sm:text-6xl leading-[0.94] tracking-tight text-[#080808] dark:text-[#F8F7EF]">

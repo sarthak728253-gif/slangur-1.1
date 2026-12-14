@@ -6,12 +6,15 @@ import { CommentsSection } from '../components/CommentsSection';
 import { EditorialImage } from '../components/EditorialImage';
 import { EditorialModal } from '../components/EditorialModal';
 import { editorialInputClass, FormField } from '../components/FormField';
+import { RoleBadge } from '../components/RoleBadge';
 import { SlangCard } from '../components/SlangCard';
 import { HandUnderline } from '../components/Stickers';
 import { VoteControls } from '../components/VoteControls';
 import { useSlang } from '../context/SlangContext';
+import { useXp } from '../context/XpContext';
 import { uploadImageFile } from '../lib/imageUpload';
 import { formatShortDate, getRelatedSlang, isValidEditorialImageUrl } from '../lib/slangLogic';
+import { RAISE_MILESTONE_THRESHOLD } from '../lib/xpLogic';
 
 const REPORT_REASONS = [
   'Harassment, hate speech, or slur',
@@ -36,10 +39,15 @@ export function SlangDetailPage() {
     updateSlangImage,
     deleteSlangEntry,
   } = useSlang();
+  const { recordSlangShare, getXpProfileByUid, getXpProfileByUsername } = useXp();
 
   const entry = getSlangBySlug(slug);
+  const creatorXp = entry
+    ? getXpProfileByUid(entry.creatorUid) ?? getXpProfileByUsername(entry.creatorUsername)
+    : null;
 
   const [copied, setCopied] = useState(false);
+  const [shareNote, setShareNote] = useState<string | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState(REPORT_REASONS[0]);
   const [reportDetails, setReportDetails] = useState('');
@@ -92,15 +100,45 @@ export function SlangDetailPage() {
 
   const handleShare = async () => {
     const url = window.location.href;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(url);
+    let sharedSuccessfully = false;
+
+    if (typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `${entry.term} — slangur.`,
+          text: `"${entry.term}": ${entry.definition}`,
+          url,
+        });
+        sharedSuccessfully = true;
+      } catch (err) {
+        // If user cancelled the native share sheet, do not award share XP
+        if (err instanceof Error && err.name === 'AbortError') {
+          return;
+        }
       }
-    } catch {
-      // Clipboard API may be restricted in sandboxed frames; still show copied URL state cleanly
     }
+
+    if (!sharedSuccessfully) {
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(url);
+        }
+      } catch {
+        // Clipboard API may be restricted in sandboxed frames; share action still succeeded
+      }
+      sharedSuccessfully = true;
+    }
+
     setCopied(true);
-    window.setTimeout(() => setCopied(false), 2400);
+    window.setTimeout(() => setCopied(false), 2600);
+
+    if (sharedSuccessfully && firebaseUser && currentUser) {
+      const res = await recordSlangShare(entry);
+      if (res.sharerAwarded) {
+        setShareNote('+5 XP earned for sharing!');
+        window.setTimeout(() => setShareNote(null), 3500);
+      }
+    }
   };
 
   const handleOpenReport = () => {
@@ -214,7 +252,7 @@ export function SlangDetailPage() {
             Back to Explore
           </Link>
 
-          <div className="mt-8 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm font-bold text-[#080808]/75 dark:text-[#F8F7EF]/70">
+          <div className="mt-8 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs sm:text-sm font-bold text-[#080808]/75 dark:text-[#F8F7EF]/70">
             <span>{entry.category}</span>
             <span aria-hidden="true">/</span>
             <Link
@@ -223,6 +261,13 @@ export function SlangDetailPage() {
             >
               @{entry.creatorUsername}
             </Link>
+            {creatorXp && (
+              <RoleBadge
+                level={creatorXp.level}
+                title={creatorXp.activeRoleTitle}
+                isCustom={Boolean(creatorXp.customRoleTitle && creatorXp.customRoleUnlocked)}
+              />
+            )}
             <span aria-hidden="true">·</span>
             <time dateTime={entry.createdAt} className="font-mono text-xs">
               {formatShortDate(entry.createdAt)}
@@ -255,8 +300,13 @@ export function SlangDetailPage() {
                 aria-live="polite"
               >
                 {copied ? <Check className="h-4 w-4" /> : <Share2 className="h-4 w-4" />}
-                {copied ? 'Link copied' : 'Share'}
+                {copied ? 'Shared!' : 'Share'}
               </Button>
+              {shareNote && (
+                <span className="border border-[#080808] bg-[#A6DDAA] px-2.5 py-1.5 font-mono text-xs font-bold text-[#080808]">
+                  {shareNote}
+                </span>
+              )}
 
               {canDeleteEntry && (
                 confirmDeleteOpen ? (
@@ -442,6 +492,16 @@ export function SlangDetailPage() {
                     /slang/{entry.slug}
                   </dd>
                 </div>
+                {entry.isCloud && (
+                  <div className="py-3 flex items-center justify-between gap-4">
+                    <dt className="text-[#080808]/60 dark:text-[#F8F7EF]/60">10-Raise Bonus</dt>
+                    <dd className="font-mono text-xs font-bold text-[#080808] dark:text-[#F1F56A]">
+                      {Math.min(entry.uniqueRaisesCount ?? 0, RAISE_MILESTONE_THRESHOLD)}/
+                      {RAISE_MILESTONE_THRESHOLD} unique
+                      {(entry.uniqueRaisesCount ?? 0) >= RAISE_MILESTONE_THRESHOLD ? ' · +20 XP' : ''}
+                    </dd>
+                  </div>
+                )}
               </dl>
 
               <div className="pt-2 space-y-2.5">

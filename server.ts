@@ -5,6 +5,15 @@ import path from 'node:path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { createServer as createViteServer } from 'vite';
+import {
+  getDailyChallengesForDate,
+  getIstDateKey,
+  getIstMonthKey,
+  getIstWeekKey,
+  ROLE_LEVELS,
+  validateCustomRoleTitle,
+  XP_REWARDS,
+} from './src/lib/xpLogic';
 
 const PORT = Number(process.env.PORT || 3000);
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024; // 4 MB decoded binary max
@@ -226,14 +235,25 @@ function detectImageFormat(buf: Buffer): VerifiedImageFormat | null {
   return null;
 }
 
+const SAFE_CLOUD_NAME_REGEX = /^[a-zA-Z0-9_-]+$/;
+
+function readConfiguredEnv(name: string): string {
+  const raw = process.env[name]?.trim() || '';
+  const unquoted = raw.replace(/^["']|["']$/g, '').trim();
+  if (!unquoted || /^(MY_|YOUR_|CHANGE_ME|PLACEHOLDER)/i.test(unquoted)) {
+    return '';
+  }
+  return unquoted;
+}
+
 async function uploadToCloudinaryIfConfigured(
   buf: Buffer,
   mime: string
 ): Promise<string | null> {
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
-  const apiKey = process.env.CLOUDINARY_API_KEY?.trim();
-  const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim();
-  if (!cloudName || !apiKey || !apiSecret) {
+  const cloudName = readConfiguredEnv('CLOUDINARY_CLOUD_NAME');
+  const apiKey = readConfiguredEnv('CLOUDINARY_API_KEY');
+  const apiSecret = readConfiguredEnv('CLOUDINARY_API_SECRET');
+  if (!cloudName || !apiKey || !apiSecret || !SAFE_CLOUD_NAME_REGEX.test(cloudName)) {
     return null;
   }
 
@@ -250,21 +270,31 @@ async function uploadToCloudinaryIfConfigured(
   form.append('folder', folder);
   form.append('signature', signature);
 
-  const resp = await fetch(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`,
-    {
-      method: 'POST',
-      body: form,
+  try {
+    const resp = await fetch(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`,
+      {
+        method: 'POST',
+        body: form,
+        signal: AbortSignal.timeout(10_000),
+      }
+    );
+    if (!resp.ok) {
+      console.warn(
+        `[uploads] Cloudinary returned HTTP ${resp.status}; falling back to built-in image host.`
+      );
+      return null;
     }
-  );
-  if (!resp.ok) {
-    throw new Error('Cloudinary upload failed');
+    const result = (await resp.json()) as { secure_url?: string };
+    if (typeof result.secure_url !== 'string' || !result.secure_url.startsWith('https://')) {
+      console.warn('[uploads] Cloudinary returned an unexpected payload; falling back to built-in host.');
+      return null;
+    }
+    return result.secure_url;
+  } catch {
+    console.warn('[uploads] Cloudinary request unreachable; falling back to built-in image host.');
+    return null;
   }
-  const result = (await resp.json()) as { secure_url?: string };
-  if (typeof result.secure_url !== 'string' || !result.secure_url.startsWith('https://')) {
-    throw new Error('Invalid Cloudinary response');
-  }
-  return result.secure_url;
 }
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -373,6 +403,7 @@ async function startServer() {
         return;
       }
 
+      await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
       const filename = `${crypto.randomUUID()}.${detected.ext}`;
       const targetPath = path.resolve(UPLOADS_DIR, filename);
       if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
@@ -415,6 +446,79 @@ async function startServer() {
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     res.sendFile(resolvedPath);
   });
+
+  // Authoritative IST (Asia/Kolkata) XP period metadata and daily challenge catalog
+  app.get('/api/xp/meta', (_req: Request, res: Response) => {
+    const now = new Date();
+    const istDate = getIstDateKey(now);
+    const istWeek = getIstWeekKey(now);
+    const istMonth = getIstMonthKey(now);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({
+      serverTimeIso: now.toISOString(),
+      timezone: 'Asia/Kolkata',
+      istDate,
+      istWeek,
+      istMonth,
+      rewards: XP_REWARDS,
+      levels: ROLE_LEVELS,
+      dailyChallenges: getDailyChallengesForDate(istDate),
+    });
+  });
+
+  // Server-side validation for Level 4+ custom role titles (verified Firebase ID token required)
+  app.post(
+    '/api/roles/validate-title',
+    express.json({ limit: '16kb' }),
+    async (req: Request, res: Response) => {
+      const authHeader = req.headers.authorization || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const firebaseHeader = req.headers['x-firebase-auth'];
+      const headerToken = Array.isArray(firebaseHeader)
+        ? firebaseHeader[0]?.trim() || ''
+        : typeof firebaseHeader === 'string'
+          ? firebaseHeader.trim()
+          : '';
+      const bodyToken =
+        req.body && typeof req.body === 'object' && typeof (req.body as { idToken?: unknown }).idToken === 'string'
+          ? String((req.body as { idToken: string }).idToken).trim()
+          : '';
+      const token = headerToken || bearerToken || bodyToken;
+
+      if (!token) {
+        res.status(401).json({ valid: false, error: 'Sign in with Google to customize your role title.' });
+        return;
+      }
+
+      const verifiedUser = await verifyFirebaseIdToken(token);
+      if (!verifiedUser || !verifiedUser.emailVerified) {
+        res.status(401).json({ valid: false, error: 'Invalid or expired sign-in session.' });
+        return;
+      }
+
+      const rawTitle =
+        req.body && typeof req.body === 'object' ? (req.body as { title?: unknown }).title : undefined;
+
+      // Explicit null or empty string means "restore default role title"
+      if (rawTitle === null || rawTitle === '') {
+        res.status(200).json({ valid: true, sanitized: '' });
+        return;
+      }
+
+      if (typeof rawTitle !== 'string') {
+        res.status(400).json({ valid: false, error: 'Role title must be text.' });
+        return;
+      }
+
+      const result = validateCustomRoleTitle(rawTitle);
+      if (!result.valid) {
+        res.status(400).json({ valid: false, error: result.error || 'Invalid custom role title.' });
+        return;
+      }
+
+      res.status(200).json({ valid: true, sanitized: result.sanitized });
+    }
+  );
 
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');

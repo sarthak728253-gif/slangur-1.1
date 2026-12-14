@@ -1,12 +1,16 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Globe, Lock, LogIn, Trash2, Upload } from 'lucide-react';
 import { Button, LinkButton } from '../components/Button';
+import { DailyChallengesCard } from '../components/DailyChallengesCard';
 import { EditorialModal } from '../components/EditorialModal';
 import { editorialInputClass, FormField } from '../components/FormField';
 import { ProfileHeader } from '../components/ProfileHeader';
 import { SlangCard } from '../components/SlangCard';
+import { XpHistoryList } from '../components/XpHistoryList';
+import { XpProgressionPanel } from '../components/XpProgressionPanel';
 import { useSlang } from '../context/SlangContext';
+import { useXp } from '../context/XpContext';
 import { DEFAULT_AVATAR_IMAGE } from '../data/seedData';
 import { uploadImageFile } from '../lib/imageUpload';
 import {
@@ -15,7 +19,7 @@ import {
   isValidEditorialImageUrl,
 } from '../lib/slangLogic';
 
-type ProfileTab = 'slang' | 'raised' | 'about';
+type ProfileTab = 'slang' | 'raised' | 'xp-history' | 'about';
 
 export function ProfilePage() {
   const { username } = useParams();
@@ -32,8 +36,53 @@ export function ProfilePage() {
     deleteSlangEntry,
   } = useSlang();
 
+  const {
+    ownXpProfile,
+    xpTransactions,
+    getXpProfileByUid,
+    getXpProfileByUsername,
+    checkIsFollowing,
+    toggleFollowUser,
+  } = useXp();
+
   const profile = username ? getUserByUsername(username) : currentUser;
   const isOwner = Boolean(profile && currentUser && profile.id === currentUser.id);
+  const profileXp = isOwner
+    ? ownXpProfile
+    : profile
+      ? getXpProfileByUid(profile.id) ?? getXpProfileByUsername(profile.username)
+      : null;
+
+  const canFollow = Boolean(profile && !isOwner && !profile.id.startsWith('usr_'));
+  const [isFollowing, setIsFollowing] = useState(false);
+  const [followBusy, setFollowBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!canFollow || !profile) {
+      setIsFollowing(false);
+      return;
+    }
+    checkIsFollowing(profile.id).then((val) => {
+      if (!cancelled) setIsFollowing(val);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [canFollow, profile, checkIsFollowing]);
+
+  const handleToggleFollow = async () => {
+    if (!profile || followBusy) return;
+    setFollowBusy(true);
+    try {
+      const res = await toggleFollowUser(profile);
+      if (res.ok) {
+        setIsFollowing(res.following);
+      }
+    } finally {
+      setFollowBusy(false);
+    }
+  };
 
   const [activeTab, setActiveTab] = useState<ProfileTab>('slang');
   const [editOpen, setEditOpen] = useState(false);
@@ -220,13 +269,18 @@ export function ProfilePage() {
     <div className="min-h-[75vh] bg-[#F8F7EF] dark:bg-[#101010]">
       <ProfileHeader
         profile={profile}
+        xpProfile={profileXp}
         stats={stats}
         isOwner={isOwner}
+        canFollow={canFollow}
+        isFollowing={isFollowing}
+        followBusy={followBusy}
+        onToggleFollow={() => void handleToggleFollow()}
         onEditClick={openEditModal}
         onSignOutClick={isOwner ? () => void signOutUser() : undefined}
       />
 
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-10 sm:py-14">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-10 sm:py-14 space-y-10">
         {isPrivateVisitorView ? (
           <div className="border-2 border-[#080808] dark:border-[#F8F7EF]/25 bg-[#FFFFFF] dark:bg-[#1C1C1C] px-6 py-16 text-center max-w-2xl mx-auto">
             <Lock className="h-8 w-8 mx-auto text-[#080808] dark:text-[#F1F56A]" />
@@ -245,16 +299,25 @@ export function ProfilePage() {
           </div>
         ) : (
           <>
+            {/* XP Progression & Role Title Panel */}
+            {profileXp && <XpProgressionPanel xpProfile={profileXp} isOwner={isOwner} />}
+
+            {/* Daily Challenges (Owner Only) */}
+            {isOwner && <DailyChallengesCard />}
+
             {/* Editorial Tabs */}
             <div
               role="tablist"
               aria-label="Profile sections"
-              className="flex items-center gap-2 border-b-2 border-[#080808] dark:border-[#F8F7EF]/20 pb-0"
+              className="flex flex-wrap items-center gap-2 border-b-2 border-[#080808] dark:border-[#F8F7EF]/20 pb-0"
             >
               {(
                 [
                   { id: 'slang', label: isOwner ? 'My Slang' : 'Slang', count: authoredSlang.length },
                   { id: 'raised', label: 'Raised', count: isOwner ? raisedSlang.length : null },
+                  ...(isOwner
+                    ? [{ id: 'xp-history' as ProfileTab, label: 'XP History', count: xpTransactions.length }]
+                    : []),
                   { id: 'about', label: 'About', count: null },
                 ] as { id: ProfileTab; label: string; count: number | null }[]
               ).map((tab) => {
@@ -266,7 +329,7 @@ export function ProfilePage() {
                     role="tab"
                     aria-selected={active}
                     onClick={() => setActiveTab(tab.id)}
-                    className={`px-5 py-3 text-sm font-bold whitespace-nowrap -mb-[2px] border-t-2 border-x-2 transition-colors cursor-pointer ${
+                    className={`px-4 sm:px-5 py-3 text-sm font-bold whitespace-nowrap -mb-[2px] border-t-2 border-x-2 transition-colors cursor-pointer ${
                       active
                         ? 'border-[#080808] dark:border-[#F1F56A] bg-[#FFFFFF] dark:bg-[#1C1C1C] text-[#080808] dark:text-[#F1F56A]'
                         : 'border-transparent text-[#080808]/65 hover:text-[#080808] dark:text-[#F8F7EF]/65 dark:hover:text-[#F8F7EF]'
@@ -399,6 +462,13 @@ export function ProfilePage() {
                     ))}
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* Tab Panel: XP History */}
+            {activeTab === 'xp-history' && isOwner && profileXp && (
+              <div role="tabpanel" className="mt-8">
+                <XpHistoryList xpProfile={profileXp} transactions={xpTransactions} />
               </div>
             )}
 

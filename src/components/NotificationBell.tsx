@@ -1,0 +1,143 @@
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Award, Bell, CheckCheck, Sparkles, Trophy, Zap } from 'lucide-react';
+import { useXp } from '../context/XpContext';
+import { formatIstTimestamp } from '../lib/xpLogic';
+import { UserNotification } from '../types/xp';
+
+function NotificationIcon({ kind }: { kind: UserNotification['kind'] }) {
+  if (kind === 'level_up') return <Trophy className="h-4 w-4 text-[#E95B9C] shrink-0" />;
+  if (kind === 'custom_role_unlock')
+    return <Sparkles className="h-4 w-4 text-[#080808] dark:text-[#F1F56A] shrink-0" />;
+  if (kind === 'milestone') return <Award className="h-4 w-4 text-[#8CCBFA] shrink-0" />;
+  return <Zap className="h-4 w-4 text-[#080808] dark:text-[#F1F56A] shrink-0" />;
+}
+
+export function NotificationBell() {
+  const { notifications, unreadNotificationsCount, markNotificationRead, markAllNotificationsRead } =
+    useXp();
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    if (!open) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [open]);
+
+  const handleOpenNotification = async (item: UserNotification) => {
+    setOpen(false);
+    if (!item.read) {
+      await markNotificationRead(item.id);
+    }
+    navigate(item.linkTo || '/profile');
+  };
+
+  return (
+    <div ref={containerRef} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        aria-label={`Notifications${unreadNotificationsCount > 0 ? ` (${unreadNotificationsCount} unread)` : ''}`}
+        aria-expanded={open}
+        className="relative flex h-10 w-10 items-center justify-center rounded-[2px] border border-transparent text-[#080808] hover:border-[#080808] hover:bg-[#080808]/5 dark:text-[#F8F7EF] dark:hover:border-[#F1F56A] dark:hover:text-[#F1F56A] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E95B9C]"
+      >
+        <Bell className="h-[18px] w-[18px]" strokeWidth={2.2} />
+        {unreadNotificationsCount > 0 && (
+          <span
+            data-testid="unread-notifications-badge"
+            className="absolute -right-1 -top-1 flex min-w-[18px] h-[18px] items-center justify-center border border-[#080808] bg-[#E95B9C] px-1 font-mono text-[10px] font-bold leading-none text-[#080808]"
+          >
+            {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
+          </span>
+        )}
+      </button>
+
+      {open && (
+        <div
+          role="region"
+          aria-label="In-app notifications"
+          className="absolute right-0 mt-2 w-[320px] sm:w-[370px] border-2 border-[#080808] dark:border-[#F1F56A] bg-[#F8F7EF] dark:bg-[#1C1C1C] editorial-shadow z-50"
+        >
+          <div className="flex items-center justify-between gap-3 border-b-2 border-[#080808] dark:border-[#F8F7EF]/20 bg-[#F1F56A] dark:bg-[#252525] px-4 py-3">
+            <span className="font-display text-sm tracking-tight text-[#080808] dark:text-[#F1F56A]">
+              NOTIFICATIONS
+            </span>
+            {unreadNotificationsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => void markAllNotificationsRead()}
+                className="inline-flex items-center gap-1 text-xs font-bold text-[#080808] dark:text-[#F8F7EF] hover:underline underline-offset-4 cursor-pointer"
+              >
+                <CheckCheck className="h-3.5 w-3.5" />
+                Mark all read
+              </button>
+            )}
+          </div>
+
+          <div className="max-h-[380px] overflow-y-auto divide-y divide-[#080808]/15 dark:divide-[#F8F7EF]/15">
+            {notifications.length === 0 ? (
+              <div className="px-4 py-8 text-center">
+                <p className="text-sm font-semibold text-[#080808] dark:text-[#F8F7EF]">
+                  All caught up.
+                </p>
+                <p className="mt-1 text-xs text-[#080808]/65 dark:text-[#F8F7EF]/65">
+                  Publish slang, earn raises, and unlock new levels to see alerts here.
+                </p>
+              </div>
+            ) : (
+              notifications.slice(0, 20).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => void handleOpenNotification(item)}
+                  className={`w-full text-left px-4 py-3.5 flex items-start gap-3 transition-colors cursor-pointer ${
+                    item.read
+                      ? 'bg-[#FFFFFF] dark:bg-[#1C1C1C] hover:bg-[#F8F7EF] dark:hover:bg-[#252525]'
+                      : 'bg-[#F1F56A]/25 dark:bg-[#F1F56A]/10 hover:bg-[#F1F56A]/45 dark:hover:bg-[#F1F56A]/15'
+                  }`}
+                >
+                  <div className="mt-0.5">
+                    <NotificationIcon kind={item.kind} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="text-xs font-bold text-[#080808] dark:text-[#F8F7EF]">
+                        {item.title}
+                      </p>
+                      {!item.read && (
+                        <span
+                          className="mt-1 h-2 w-2 shrink-0 bg-[#E95B9C]"
+                          aria-label="Unread"
+                        />
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-xs leading-relaxed text-[#080808]/80 dark:text-[#F8F7EF]/80">
+                      {item.message}
+                    </p>
+                    <span className="mt-1.5 block font-mono text-[10px] text-[#080808]/55 dark:text-[#F8F7EF]/55">
+                      {formatIstTimestamp(item.createdAt)} IST
+                    </span>
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

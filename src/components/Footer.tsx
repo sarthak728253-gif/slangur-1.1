@@ -121,6 +121,11 @@ export function Footer() {
                 </Link>
               </li>
               <li>
+                <Link to="/leaderboard" className="hover:text-[#F1F56A] transition-colors">
+                  Leaderboard
+                </Link>
+              </li>
+              <li>
                 <Link to="/submit" className="hover:text-[#F1F56A] transition-colors">
                   Submit a Word
                 </Link>
