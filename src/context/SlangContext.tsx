@@ -58,6 +58,7 @@ import {
   CommentRecord,
   ReportRecord,
   ReportStatus,
+  SavedSlangRecord,
   SlangCategory,
   SlangEntry,
   SlangSubmissionInput,
@@ -78,6 +79,10 @@ interface SlangContextValue {
   currentUser: UserProfile | null;
   isAdmin: boolean;
   currentUserVotes: VoteMap;
+  savedSlangIds: Record<string, boolean>;
+  savedRecords: SavedSlangRecord[];
+  followingUids: string[];
+  feedVersion: number;
   reports: ReportRecord[];
   adminReports: ReportRecord[];
   adminComments: CommentRecord[];
@@ -95,6 +100,7 @@ interface SlangContextValue {
     isPublic: boolean;
   }) => Promise<{ ok: boolean; error?: string }>;
   voteOnSlang: (slangId: string, direction: VoteDirection) => Promise<void>;
+  toggleSaveSlang: (entry: SlangEntry) => Promise<{ ok: boolean; saved: boolean }>;
   submitSlang: (input: SlangSubmissionInput) => Promise<{
     entry?: SlangEntry;
     xpAwarded?: number;
@@ -177,6 +183,9 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
   const [publicProfiles, setPublicProfiles] = useState<UserProfile[]>([]);
   const [cloudVotes, setCloudVotes] = useState<VoteMap>({});
   const [editorialVotes, setEditorialVotes] = useState<VoteMap>({});
+  const [savedRecords, setSavedRecords] = useState<SavedSlangRecord[]>([]);
+  const [followingUids, setFollowingUids] = useState<string[]>([]);
+  const [feedVersion, setFeedVersion] = useState(0);
   const [reports, setReports] = useState<ReportRecord[]>([]);
   const [adminReports, setAdminReports] = useState<ReportRecord[]>([]);
   const [adminComments, setAdminComments] = useState<CommentRecord[]>([]);
@@ -205,6 +214,8 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         setHasAdminDoc(false);
         setCloudVotes({});
         setEditorialVotes({});
+        setSavedRecords([]);
+        setFollowingUids([]);
         setReports([]);
         setAdminReports([]);
         setAdminComments([]);
@@ -263,6 +274,9 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
             imageCaption: d.imageCaption ? String(d.imageCaption) : undefined,
             score: typeof d.score === 'number' ? d.score : 0,
             uniqueRaisesCount: typeof d.uniqueRaisesCount === 'number' ? d.uniqueRaisesCount : 0,
+            commentsCount: typeof d.commentsCount === 'number' ? d.commentsCount : 0,
+            sharesCount: typeof d.sharesCount === 'number' ? d.sharesCount : 0,
+            lastEngagementAt: d.lastEngagementAt ? toIsoDate(d.lastEngagementAt) : undefined,
             accentColor: (d.accentColor as SlangEntry['accentColor']) ?? 'pink',
             isCloud: true,
           };
@@ -421,11 +435,45 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       }
     );
 
+    const unsubSaved = onSnapshot(
+      query(collection(db, 'profiles', uid, 'savedSlang'), limit(100)),
+      (snapshot) => {
+        const list: SavedSlangRecord[] = snapshot.docs
+          .map((snap) => {
+            const d = snap.data();
+            return {
+              uid: String(d.uid ?? uid),
+              slangId: String(d.slangId ?? snap.id),
+              slug: String(d.slug ?? ''),
+              term: String(d.term ?? ''),
+              createdAt: toIsoDate(d.createdAt),
+            };
+          })
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+        setSavedRecords(list);
+      },
+      () => {
+        // Non-fatal
+      }
+    );
+
+    const unsubFollowing = onSnapshot(
+      query(collection(db, 'profiles', uid, 'following'), limit(100)),
+      (snapshot) => {
+        setFollowingUids(snapshot.docs.map((snap) => snap.id));
+      },
+      () => {
+        // Non-fatal
+      }
+    );
+
     return () => {
       unsubProfile();
       unsubVotes();
       unsubEditorialVotes();
       unsubReports();
+      unsubSaved();
+      unsubFollowing();
     };
   }, [authReady, uid]);
 
@@ -534,6 +582,14 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
     () => ({ ...editorialVotes, ...cloudVotes }),
     [editorialVotes, cloudVotes]
   );
+
+  const savedSlangIds = useMemo<Record<string, boolean>>(() => {
+    const map: Record<string, boolean> = {};
+    savedRecords.forEach((rec) => {
+      map[rec.slangId] = true;
+    });
+    return map;
+  }, [savedRecords]);
 
   const needsOnboarding = Boolean(authReady && firebaseUser && profileLoaded && !ownProfile);
   const suggestedUsername = useMemo(() => suggestHandleFromUser(firebaseUser), [firebaseUser]);
@@ -691,6 +747,7 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         batch.update(slangRef, {
           score: nextScore,
           uniqueRaisesCount: nextUnique,
+          lastEngagementAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
 
@@ -788,6 +845,40 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
     [firebaseUser, ownProfile, entries, cloudVotes, editorialVotes, openAuthModal]
   );
 
+  const toggleSaveSlang = useCallback(
+    async (entry: SlangEntry): Promise<{ ok: boolean; saved: boolean }> => {
+      if (!firebaseUser || !ownProfile) {
+        openAuthModal('Sign in with Google to save slang words to your profile.');
+        return { ok: false, saved: false };
+      }
+      const saveRef = doc(db, 'profiles', firebaseUser.uid, 'savedSlang', entry.id);
+      const isCurrentlySaved = Boolean(savedSlangIds[entry.id]);
+      try {
+        if (isCurrentlySaved) {
+          await deleteDoc(saveRef);
+          return { ok: true, saved: false };
+        }
+        const batch = writeBatch(db);
+        batch.set(saveRef, {
+          uid: firebaseUser.uid,
+          slangId: entry.id,
+          slug: entry.slug.slice(0, 60),
+          term: entry.term.slice(0, 40),
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+        return { ok: true, saved: true };
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          isCurrentlySaved ? OperationType.DELETE : OperationType.CREATE,
+          `profiles/${firebaseUser.uid}/savedSlang/${entry.id}`
+        );
+      }
+    },
+    [firebaseUser, ownProfile, savedSlangIds, openAuthModal]
+  );
+
   const submitSlang = useCallback(
     async (input: SlangSubmissionInput) => {
       if (!firebaseUser || !ownProfile) {
@@ -840,6 +931,10 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         accentColor,
         score: 0,
         uniqueRaisesCount: 0,
+        commentsCount: 0,
+        sharesCount: 0,
+        lastEngagementAt: serverTimestamp(),
+        lastActivityId: '',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -910,8 +1005,13 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         accentColor,
         score: 0,
         uniqueRaisesCount: 0,
+        commentsCount: 0,
+        sharesCount: 0,
+        lastEngagementAt: new Date().toISOString(),
         isCloud: true,
       };
+
+      setFeedVersion((v) => v + 1);
 
       return {
         entry: createdEntry,
@@ -989,6 +1089,25 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         updatedAt: serverTimestamp(),
       });
 
+      // Atomically increment denormalized commentsCount on cloud slang docs for zero-read feed counters
+      try {
+        const slangSnap = await getDoc(doc(db, 'slang', input.slangId));
+        if (slangSnap.exists()) {
+          const prevCount =
+            typeof slangSnap.data().commentsCount === 'number'
+              ? slangSnap.data().commentsCount
+              : 0;
+          batch.update(doc(db, 'slang', input.slangId), {
+            commentsCount: prevCount + 1,
+            lastActivityId: commentId,
+            lastEngagementAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-fatal: still commit comment document
+      }
+
       try {
         await batch.commit();
         return { ok: true };
@@ -1005,6 +1124,26 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'Sign in required.' };
       }
       try {
+        const commentSnap = await getDoc(doc(db, 'comments', commentId));
+        const slangId = commentSnap.exists() ? String(commentSnap.data().slangId ?? '') : '';
+        if (slangId) {
+          const slangSnap = await getDoc(doc(db, 'slang', slangId));
+          if (slangSnap.exists()) {
+            const prevCount =
+              typeof slangSnap.data().commentsCount === 'number'
+                ? slangSnap.data().commentsCount
+                : 0;
+            const batch = writeBatch(db);
+            batch.delete(doc(db, 'comments', commentId));
+            batch.update(doc(db, 'slang', slangId), {
+              commentsCount: Math.max(0, prevCount - 1),
+              lastActivityId: commentId,
+              updatedAt: serverTimestamp(),
+            });
+            await batch.commit();
+            return { ok: true };
+          }
+        }
         await deleteDoc(doc(db, 'comments', commentId));
         return { ok: true };
       } catch (error) {
@@ -1040,6 +1179,7 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       if (!canDelete) return false;
       try {
         await deleteDoc(doc(db, 'slang', slangId));
+        setFeedVersion((v) => v + 1);
         return true;
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `slang/${slangId}`);
@@ -1230,6 +1370,10 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       currentUser: ownProfile,
       isAdmin,
       currentUserVotes,
+      savedSlangIds,
+      savedRecords,
+      followingUids,
+      feedVersion,
       reports,
       adminReports,
       adminComments,
@@ -1243,6 +1387,7 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       signOutUser,
       completeOnboarding,
       voteOnSlang,
+      toggleSaveSlang,
       submitSlang,
       reportSlang,
       postComment,
@@ -1265,6 +1410,10 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       ownProfile,
       isAdmin,
       currentUserVotes,
+      savedSlangIds,
+      savedRecords,
+      followingUids,
+      feedVersion,
       reports,
       adminReports,
       adminComments,
@@ -1278,6 +1427,7 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       signOutUser,
       completeOnboarding,
       voteOnSlang,
+      toggleSaveSlang,
       submitSlang,
       reportSlang,
       postComment,

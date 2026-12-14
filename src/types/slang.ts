@@ -46,9 +46,20 @@ export interface SlangEntry {
   imageCaption?: string;
   score: number;
   uniqueRaisesCount?: number;
+  commentsCount?: number;
+  sharesCount?: number;
+  lastEngagementAt?: string; // ISO date string
   featured?: boolean;
   accentColor?: 'pink' | 'blue' | 'mint' | 'acid';
   isCloud?: boolean;
+}
+
+export interface SavedSlangRecord {
+  uid: string;
+  slangId: string;
+  slug: string;
+  term: string;
+  createdAt: string;
 }
 
 export interface VoteMap {

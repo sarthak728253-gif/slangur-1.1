@@ -513,10 +513,13 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
       let creatorAwarded = false;
       const now = getNow();
 
-      // Batch 1: Sharer +5 XP (one reward per user per slang)
+      // Batch 1: Sharer +5 XP (one reward per user per slang) + atomic sharesCount increment
       try {
         const shareEventId = makeShareEventId(entry.id, uid);
-        const existingShare = await getDoc(doc(db, 'xpEvents', shareEventId));
+        const [existingShare, liveSlangSnap] = await Promise.all([
+          getDoc(doc(db, 'xpEvents', shareEventId)),
+          entry.isCloud ? getDoc(doc(db, 'slang', entry.id)) : Promise.resolve(null),
+        ]);
         if (!existingShare.exists()) {
           const sharerXp = await ensureXpProfileExists(
             uid,
@@ -537,6 +540,17 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
               skipXpNotification: true, // Avoid noisy notification spam for minor +5 share actions
               now,
             });
+            if (liveSlangSnap && liveSlangSnap.exists()) {
+              const prevShares =
+                typeof liveSlangSnap.data().sharesCount === 'number'
+                  ? liveSlangSnap.data().sharesCount
+                  : 0;
+              batch.update(doc(db, 'slang', entry.id), {
+                sharesCount: prevShares + 1,
+                lastEngagementAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
             await batch.commit();
             sharerAwarded = true;
           }
@@ -683,6 +697,7 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
 
       const targetUid = targetProfile.id;
       const followerRef = doc(db, 'profiles', targetUid, 'followers', uid);
+      const followingMirrorRef = doc(db, 'profiles', uid, 'following', targetUid);
       const uniqueFollowerRef = doc(db, 'profiles', targetUid, 'uniqueFollowers', uid);
       const targetXpRef = doc(db, 'xpProfiles', targetUid);
 
@@ -698,6 +713,7 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
 
         if (alreadyFollowing) {
           batch.delete(followerRef);
+          batch.delete(followingMirrorRef);
           if (targetXpSnap.exists()) {
             const parsed = parseXpProfileDoc(
               targetXpSnap.id,
@@ -716,6 +732,11 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
         // Following!
         const isFirstUniqueFollow = !uniqueSnap.exists();
         batch.set(followerRef, {
+          followerUid: uid,
+          targetUid,
+          createdAt: serverTimestamp(),
+        });
+        batch.set(followingMirrorRef, {
           followerUid: uid,
           targetUid,
           createdAt: serverTimestamp(),

@@ -13,7 +13,12 @@ function NotificationIcon({ kind }: { kind: UserNotification['kind'] }) {
   return <Zap className="h-4 w-4 text-[#080808] dark:text-[#F1F56A] shrink-0" />;
 }
 
-export function NotificationBell() {
+interface NotificationBellProps {
+  align?: 'right' | 'left';
+  showLabel?: boolean;
+}
+
+export function NotificationBell({ align = 'right', showLabel = false }: NotificationBellProps) {
   const { notifications, unreadNotificationsCount, markNotificationRead, markAllNotificationsRead } =
     useXp();
   const [open, setOpen] = useState(false);
@@ -53,24 +58,33 @@ export function NotificationBell() {
         onClick={() => setOpen((prev) => !prev)}
         aria-label={`Notifications${unreadNotificationsCount > 0 ? ` (${unreadNotificationsCount} unread)` : ''}`}
         aria-expanded={open}
-        className="relative flex h-10 w-10 items-center justify-center rounded-[2px] border border-transparent text-[#080808] hover:border-[#080808] hover:bg-[#080808]/5 dark:text-[#F8F7EF] dark:hover:border-[#F1F56A] dark:hover:text-[#F1F56A] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E95B9C]"
+        className={
+          showLabel
+            ? 'relative flex w-full items-center gap-3 px-3.5 py-2.5 text-sm font-semibold text-[#080808] hover:bg-[#080808]/6 dark:text-[#F8F7EF] dark:hover:bg-[#F8F7EF]/10 rounded-[2px] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E95B9C]'
+            : 'relative flex h-10 w-10 items-center justify-center rounded-[2px] border border-transparent text-[#080808] hover:border-[#080808] hover:bg-[#080808]/5 dark:text-[#F8F7EF] dark:hover:border-[#F1F56A] dark:hover:text-[#F1F56A] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E95B9C]'
+        }
       >
-        <Bell className="h-[18px] w-[18px]" strokeWidth={2.2} />
-        {unreadNotificationsCount > 0 && (
-          <span
-            data-testid="unread-notifications-badge"
-            className="absolute -right-1 -top-1 flex min-w-[18px] h-[18px] items-center justify-center border border-[#080808] bg-[#E95B9C] px-1 font-mono text-[10px] font-bold leading-none text-[#080808]"
-          >
-            {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
-          </span>
-        )}
+        <span className="relative inline-flex shrink-0">
+          <Bell className="h-[19px] w-[19px]" strokeWidth={2.2} />
+          {unreadNotificationsCount > 0 && (
+            <span
+              data-testid="unread-notifications-badge"
+              className="absolute -right-2 -top-1.5 flex min-w-[17px] h-[17px] items-center justify-center border border-[#080808] bg-[#E95B9C] px-1 font-mono text-[10px] font-bold leading-none text-[#080808]"
+            >
+              {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
+            </span>
+          )}
+        </span>
+        {showLabel && <span>Notifications</span>}
       </button>
 
       {open && (
         <div
           role="region"
           aria-label="In-app notifications"
-          className="absolute right-0 mt-2 w-[320px] sm:w-[370px] border-2 border-[#080808] dark:border-[#F1F56A] bg-[#F8F7EF] dark:bg-[#1C1C1C] editorial-shadow z-50"
+          className={`absolute ${
+            align === 'left' ? 'left-0 lg:left-full lg:bottom-0 lg:ml-3' : 'right-0 mt-2'
+          } w-[300px] sm:w-[360px] border-2 border-[#080808] dark:border-[#F1F56A] bg-[#F8F7EF] dark:bg-[#1C1C1C] editorial-shadow z-50`}
         >
           <div className="flex items-center justify-between gap-3 border-b-2 border-[#080808] dark:border-[#F8F7EF]/20 bg-[#F1F56A] dark:bg-[#252525] px-4 py-3">
             <span className="font-display text-sm tracking-tight text-[#080808] dark:text-[#F1F56A]">

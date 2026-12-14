@@ -1,6 +1,17 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Check, CheckCircle2, Flag, ImagePlus, Link2, Share2, Trash2, Upload } from 'lucide-react';
+import {
+  ArrowLeft,
+  Bookmark,
+  Check,
+  CheckCircle2,
+  Flag,
+  ImagePlus,
+  Link2,
+  Share2,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { Button, LinkButton } from '../components/Button';
 import { CommentsSection } from '../components/CommentsSection';
 import { EditorialImage } from '../components/EditorialImage';
@@ -32,6 +43,8 @@ export function SlangDetailPage() {
     firebaseUser,
     currentUser,
     isAdmin,
+    savedSlangIds,
+    toggleSaveSlang,
     openAuthModal,
     getSlangBySlug,
     reportSlang,
@@ -301,6 +314,19 @@ export function SlangDetailPage() {
               >
                 {copied ? <Check className="h-4 w-4" /> : <Share2 className="h-4 w-4" />}
                 {copied ? 'Shared!' : 'Share'}
+              </Button>
+              <Button
+                type="button"
+                variant={savedSlangIds[entry.id] ? 'primary' : 'secondary'}
+                size="md"
+                onClick={() => void toggleSaveSlang(entry)}
+                aria-pressed={Boolean(savedSlangIds[entry.id])}
+              >
+                <Bookmark
+                  className="h-4 w-4"
+                  fill={savedSlangIds[entry.id] ? 'currentColor' : 'none'}
+                />
+                {savedSlangIds[entry.id] ? 'Saved' : 'Save'}
               </Button>
               {shareNote && (
                 <span className="border border-[#080808] bg-[#A6DDAA] px-2.5 py-1.5 font-mono text-xs font-bold text-[#080808]">

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Globe, Lock, LogIn, Trash2, Upload } from 'lucide-react';
+import { Bookmark, Globe, Lock, LogIn, Trash2, Upload } from 'lucide-react';
 import { Button, LinkButton } from '../components/Button';
 import { DailyChallengesCard } from '../components/DailyChallengesCard';
 import { EditorialModal } from '../components/EditorialModal';
@@ -19,7 +19,7 @@ import {
   isValidEditorialImageUrl,
 } from '../lib/slangLogic';
 
-type ProfileTab = 'slang' | 'raised' | 'xp-history' | 'about';
+type ProfileTab = 'slang' | 'saved' | 'raised' | 'xp-history' | 'about';
 
 export function ProfilePage() {
   const { username } = useParams();
@@ -29,6 +29,8 @@ export function ProfilePage() {
     firebaseUser,
     currentUser,
     currentUserVotes,
+    savedRecords,
+    toggleSaveSlang,
     openAuthModal,
     signOutUser,
     getUserByUsername,
@@ -121,6 +123,15 @@ export function ProfilePage() {
     if (!isOwner) return [];
     return entries.filter((e) => currentUserVotes[e.id] === 'up');
   }, [entries, isOwner, currentUserVotes]);
+
+  const savedSlangItems = useMemo(() => {
+    if (!isOwner) return [];
+    const byId = new Map(entries.map((e) => [e.id, e]));
+    return savedRecords.map((rec) => ({
+      record: rec,
+      entry: byId.get(rec.slangId) ?? null,
+    }));
+  }, [entries, isOwner, savedRecords]);
 
   const stats = useMemo(() => {
     if (!profile) {
@@ -314,6 +325,9 @@ export function ProfilePage() {
               {(
                 [
                   { id: 'slang', label: isOwner ? 'My Slang' : 'Slang', count: authoredSlang.length },
+                  ...(isOwner
+                    ? [{ id: 'saved' as ProfileTab, label: 'Saved', count: savedSlangItems.length }]
+                    : []),
                   { id: 'raised', label: 'Raised', count: isOwner ? raisedSlang.length : null },
                   ...(isOwner
                     ? [{ id: 'xp-history' as ProfileTab, label: 'XP History', count: xpTransactions.length }]
@@ -427,6 +441,95 @@ export function ProfilePage() {
                         </div>
                       );
                     })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Tab Panel: Saved */}
+            {activeTab === 'saved' && isOwner && (
+              <div role="tabpanel" className="mt-8">
+                {savedSlangItems.length === 0 ? (
+                  <div className="border-2 border-[#080808] dark:border-[#F8F7EF]/25 bg-[#FFFFFF] dark:bg-[#1C1C1C] p-12 text-center">
+                    <Bookmark className="h-7 w-7 mx-auto text-[#080808]/60 dark:text-[#F1F56A]" />
+                    <h2 className="mt-3 font-display text-2xl sm:text-3xl text-[#080808] dark:text-[#F8F7EF]">
+                      NO SAVED SLANG YET.
+                    </h2>
+                    <p className="mt-2 text-sm sm:text-base text-[#080808]/75 dark:text-[#F8F7EF]/75">
+                      Tap the Save icon on any slang card in your feed to keep a personal stash here.
+                    </p>
+                    <div className="mt-6">
+                      <LinkButton to="/" variant="primary">
+                        Browse feed
+                      </LinkButton>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-7">
+                    {savedSlangItems.map(({ record, entry }) =>
+                      entry ? (
+                        <div key={record.slangId} className="flex flex-col gap-2">
+                          <SlangCard
+                            entry={entry}
+                            showImage={Boolean(entry.imageUrl)}
+                            className="flex-1"
+                          />
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => void toggleSaveSlang(entry)}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-[#080808]/70 hover:text-[#C2185B] dark:text-[#F8F7EF]/70 dark:hover:text-[#E95B9C] cursor-pointer"
+                            >
+                              <Bookmark className="h-3.5 w-3.5" fill="currentColor" />
+                              Remove from Saved
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          key={record.slangId}
+                          className="border-2 border-[#080808] dark:border-[#F8F7EF]/25 bg-[#FFFFFF] dark:bg-[#1C1C1C] p-5 flex flex-col justify-between gap-4"
+                        >
+                          <div>
+                            <p className="text-xs font-mono text-[#080808]/55 dark:text-[#F8F7EF]/55">
+                              Saved entry
+                            </p>
+                            <Link
+                              to={`/slang/${record.slug}`}
+                              className="mt-1 block font-display text-2xl text-[#080808] dark:text-[#F8F7EF] hover:underline"
+                            >
+                              {record.term}
+                            </Link>
+                          </div>
+                          <div className="flex items-center justify-between pt-3 border-t border-[#080808]/12 dark:border-[#F8F7EF]/12">
+                            <Link
+                              to={`/slang/${record.slug}`}
+                              className="text-xs font-bold text-[#080808] dark:text-[#F1F56A] underline underline-offset-4"
+                            >
+                              Open entry →
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void toggleSaveSlang({
+                                  id: record.slangId,
+                                  slug: record.slug,
+                                  term: record.term,
+                                  definition: '',
+                                  category: 'Internet Culture',
+                                  creatorUsername: 'member',
+                                  createdAt: record.createdAt,
+                                  score: 0,
+                                })
+                              }
+                              className="text-xs font-semibold text-[#080808]/65 hover:text-[#C2185B] dark:text-[#F8F7EF]/65 cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    )}
                   </div>
                 )}
               </div>

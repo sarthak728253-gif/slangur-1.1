@@ -163,6 +163,26 @@
           "minimum": 0,
           "description": "Permanent count of distinct non-creator users who have raised this entry."
         },
+        "commentsCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Optional denormalized count of comments and replies for fast feed display."
+        },
+        "sharesCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Optional denormalized count of unique qualifying shares for trending velocity."
+        },
+        "lastEngagementAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional timestamp of most recent raise, share, or comment activity."
+        },
+        "lastActivityId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional ID of the comment or activity atomically updating denormalized counters."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -238,6 +258,34 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["followerUid", "targetUid", "createdAt"]
+    },
+    "SavedSlangRecord": {
+      "title": "SavedSlangRecord",
+      "description": "Owner-scoped bookmark saving a slang entry to the user's Saved collection.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "slangId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "term": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "slangId", "slug", "term", "createdAt"]
+    },
+    "FeedSeenState": {
+      "title": "FeedSeenState",
+      "description": "Owner-scoped bounded history of recently viewed slang IDs for For You deduplication (never awards XP).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "seenIds": {
+          "type": "array",
+          "maxItems": 200,
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "seenIds", "updatedAt"]
     },
     "XpProfile": {
       "title": "XpProfile",
@@ -452,6 +500,18 @@
     "/profiles/{userId}/uniqueFollowers/{followerUid}": {
       "schema": { "$ref": "#/entities/FollowerRecord" },
       "description": "Permanent immutable record of unique lifetime followers preventing follow/unfollow XP farming."
+    },
+    "/profiles/{userId}/following/{targetUid}": {
+      "schema": { "$ref": "#/entities/FollowerRecord" },
+      "description": "Owner-scoped mirror of active creators followed by this user for fast For You feed ranking."
+    },
+    "/profiles/{userId}/savedSlang/{slangId}": {
+      "schema": { "$ref": "#/entities/SavedSlangRecord" },
+      "description": "Owner-scoped saved/bookmarked slang entries displayed on the user's profile."
+    },
+    "/profiles/{userId}/feedState/{stateId}": {
+      "schema": { "$ref": "#/entities/FeedSeenState" },
+      "description": "Owner-scoped bounded seen-slang history (stateId='seen') synced without mutating slang docs."
     },
     "/usernames/{usernameLower}": {
       "schema": { "$ref": "#/entities/UsernameClaim" },

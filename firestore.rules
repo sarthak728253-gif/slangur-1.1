@@ -227,6 +227,10 @@ service cloud.firestore {
           'accentColor',
           'score',
           'uniqueRaisesCount',
+          'commentsCount',
+          'sharesCount',
+          'lastEngagementAt',
+          'lastActivityId',
           'createdAt',
           'updatedAt'
         ])
@@ -257,7 +261,40 @@ service cloud.firestore {
         && isValidAccent(data.accentColor)
         && data.score is int
         && (!('uniqueRaisesCount' in data) || (data.uniqueRaisesCount is int && data.uniqueRaisesCount >= 0))
+        && (!('commentsCount' in data) || (data.commentsCount is int && data.commentsCount >= 0))
+        && (!('sharesCount' in data) || (data.sharesCount is int && data.sharesCount >= 0))
+        && (!('lastEngagementAt' in data) || data.lastEngagementAt is timestamp)
+        && (!('lastActivityId' in data) || (data.lastActivityId is string && (data.lastActivityId == '' || isValidId(data.lastActivityId))))
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedSlang(data, userId, slangId) {
+      return data.keys().hasAll(['uid', 'slangId', 'slug', 'term', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'slangId', 'slug', 'term', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidId(data.slangId)
+        && data.slangId == slangId
+        && data.slug is string
+        && data.slug.size() >= 1
+        && data.slug.size() <= 60
+        && data.slug.matches('^[a-z0-9-]+$')
+        && data.term is string
+        && data.term.size() >= 1
+        && data.term.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFeedSeenState(data, userId) {
+      return data.keys().hasAll(['uid', 'seenIds', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'seenIds', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.seenIds is list
+        && data.seenIds.size() <= 200
         && data.updatedAt is timestamp;
     }
 
@@ -635,6 +672,35 @@ service cloud.firestore {
         );
     }
 
+    function isAtomicCommentCountUpdate(slangId) {
+      let prev = ('commentsCount' in existing()) ? existing().commentsCount : 0;
+      let next = ('commentsCount' in incoming()) ? incoming().commentsCount : prev;
+      let actId = ('lastActivityId' in incoming()) ? incoming().lastActivityId : '';
+      return isValidId(actId)
+        && (
+          (
+            next == prev + 1
+            && !exists(/databases/$(database)/documents/comments/$(actId))
+            && existsAfter(/databases/$(database)/documents/comments/$(actId))
+            && getAfter(/databases/$(database)/documents/comments/$(actId)).data.slangId == slangId
+          )
+          || (
+            next == (prev > 0 ? prev - 1 : 0)
+            && exists(/databases/$(database)/documents/comments/$(actId))
+            && !existsAfter(/databases/$(database)/documents/comments/$(actId))
+            && get(/databases/$(database)/documents/comments/$(actId)).data.slangId == slangId
+          )
+        );
+    }
+
+    function isAtomicShareCountUpdate(slangId) {
+      let prev = ('sharesCount' in existing()) ? existing().sharesCount : 0;
+      let next = ('sharesCount' in incoming()) ? incoming().sharesCount : prev;
+      return next == prev + 1
+        && !exists(/databases/$(database)/documents/xpEvents/$('share_' + slangId + '_' + request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/xpEvents/$('share_' + slangId + '_' + request.auth.uid));
+    }
+
     function isAuthorizedXpEventCreate(eventId) {
       let d = incoming();
 
@@ -895,6 +961,73 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
+      // Owner-scoped mirror of followed creators for fast For You feed ranking
+      match /following/{targetUid} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(targetUid);
+        allow list: if isOwner(userId) && isValidId(userId) && request.query.limit <= 100;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(targetUid)
+          && targetUid != request.auth.uid
+          && incoming().keys().hasAll(['followerUid', 'targetUid', 'createdAt'])
+          && incoming().keys().hasOnly(['followerUid', 'targetUid', 'createdAt'])
+          && incoming().followerUid == request.auth.uid
+          && incoming().targetUid == targetUid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/profiles/$(targetUid));
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(targetUid);
+      }
+
+      // Owner-scoped Saved / Bookmarked slangs
+      match /savedSlang/{slangId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(slangId);
+        allow list: if isOwner(userId) && isValidId(userId) && request.query.limit <= 100;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(slangId)
+          && isValidSavedSlang(incoming(), userId, slangId)
+          && incoming().createdAt == request.time
+          && (
+            exists(/databases/$(database)/documents/slang/$(slangId))
+            || isInauguralEditorialSlangId(slangId)
+          );
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(slangId);
+      }
+
+      // Owner-scoped bounded seen-slang history (For You deduplication, zero XP)
+      match /feedState/{stateId} {
+        allow get: if isOwner(userId) && isValidId(userId) && stateId == 'seen';
+        allow list: if false;
+
+        allow create, update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && stateId == 'seen'
+          && isValidFeedSeenState(incoming(), userId)
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && stateId == 'seen';
+      }
+
       // Owner-scoped Raise/Drag votes for Firestore slang entries
       match /votes/{slangId} {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(slangId);
@@ -1014,6 +1147,10 @@ service cloud.firestore {
         && incoming().score == 0
         && ('uniqueRaisesCount' in incoming())
         && incoming().uniqueRaisesCount == 0
+        && (!('commentsCount' in incoming()) || incoming().commentsCount == 0)
+        && (!('sharesCount' in incoming()) || incoming().sharesCount == 0)
+        && (!('lastEngagementAt' in incoming()) || incoming().lastEngagementAt == request.time)
+        && (!('lastActivityId' in incoming()) || incoming().lastActivityId == '')
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/profiles/$(request.auth.uid));
@@ -1028,7 +1165,8 @@ service cloud.firestore {
         && (
           // Action 1: Atomic Raise / Drag score + uniqueRaisesCount transition
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['score', 'uniqueRaisesCount', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['score', 'uniqueRaisesCount', 'lastEngagementAt', 'updatedAt'])
+            && (!('lastEngagementAt' in incoming()) || incoming().lastEngagementAt == request.time)
             && isAtomicVoteScoreUpdate(slangId)
           )
           ||
@@ -1043,6 +1181,20 @@ service cloud.firestore {
           (
             existing().creatorUid == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly(['imageUrl', 'imageCaption', 'updatedAt'])
+          )
+          ||
+          // Action 4: Atomic comment count increment/decrement paired with /comments/{commentId}
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'lastActivityId', 'lastEngagementAt', 'updatedAt'])
+            && (!('lastEngagementAt' in incoming()) || incoming().lastEngagementAt == request.time)
+            && isAtomicCommentCountUpdate(slangId)
+          )
+          ||
+          // Action 5: Atomic unique share count increment paired with /xpEvents/share_{slangId}_{uid}
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['sharesCount', 'lastEngagementAt', 'updatedAt'])
+            && (!('lastEngagementAt' in incoming()) || incoming().lastEngagementAt == request.time)
+            && isAtomicShareCountUpdate(slangId)
           )
         );
 
