@@ -103,6 +103,9 @@ export function Footer() {
             <p className="mt-4 max-w-sm text-sm sm:text-base leading-relaxed text-[#F8F7EF]/75">
               The internet has a new language. And you’re making it.
             </p>
+            <p className="mt-4 font-mono text-xs font-bold uppercase tracking-[0.16em] text-[#F8F7EF]/70">
+              A <span className="text-[#F1F56A]">BATCH-X</span> Platform
+            </p>
           </div>
 
           <div className="md:col-span-3 space-y-3">
@@ -241,7 +244,11 @@ export function Footer() {
         </div>
 
         <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between text-xs text-[#F8F7EF]/55">
-          <p>© {new Date().getFullYear()} slangur. Independent internet language archive.</p>
+          <p>
+            © {new Date().getFullYear()} slangur. by{' '}
+            <span className="font-display tracking-wide text-[#F1F56A]">BATCH-X</span>. Independent
+            internet language archive.
+          </p>
           <p className="font-medium text-[#F8F7EF]/70">
             slangur. — The internet has a new language. And you’re making it.
           </p>

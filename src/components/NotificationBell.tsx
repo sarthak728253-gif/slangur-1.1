@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
-import { Award, Bell, CheckCheck, Sparkles, Trophy, Zap } from 'lucide-react';
+import { Award, Bell, CheckCheck, Sparkles, Trophy, X, Zap } from 'lucide-react';
 import { useXp } from '../context/XpContext';
 import { formatIstTimestamp } from '../lib/xpLogic';
 import { UserNotification } from '../types/xp';
@@ -22,13 +23,17 @@ export function NotificationBell({ align = 'right', showLabel = false }: Notific
   const { notifications, unreadNotificationsCount, markNotificationRead, markAllNotificationsRead } =
     useXp();
   const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
 
   useEffect(() => {
     if (!open) return;
     const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      const inTrigger = triggerRef.current?.contains(target);
+      const inPanel = panelRef.current?.contains(target);
+      if (!inTrigger && !inPanel) {
         setOpen(false);
       }
     };
@@ -51,8 +56,94 @@ export function NotificationBell({ align = 'right', showLabel = false }: Notific
     navigate(item.linkTo || '/profile');
   };
 
+  const panelContent = (
+    <div
+      ref={panelRef}
+      role="region"
+      aria-label="In-app notifications"
+      data-testid="notifications-panel"
+      className={
+        align === 'left'
+          ? 'fixed left-3 right-3 top-[64px] lg:absolute lg:left-full lg:right-auto lg:top-auto lg:bottom-0 lg:ml-3 lg:w-[360px] border-2 border-[#080808] dark:border-[#F1F56A] bg-[#F8F7EF] dark:bg-[#1C1C1C] editorial-shadow z-50'
+          : 'fixed left-3 right-3 top-[64px] sm:left-auto sm:right-4 sm:w-[360px] border-2 border-[#080808] dark:border-[#F1F56A] bg-[#F8F7EF] dark:bg-[#1C1C1C] editorial-shadow z-50'
+      }
+    >
+      <div className="flex items-center justify-between gap-2 border-b-2 border-[#080808] dark:border-[#F8F7EF]/20 bg-[#F1F56A] dark:bg-[#252525] px-4 py-3">
+        <span className="font-display text-sm tracking-tight text-[#080808] dark:text-[#F1F56A]">
+          NOTIFICATIONS
+        </span>
+        <div className="flex items-center gap-2.5">
+          {unreadNotificationsCount > 0 && (
+            <button
+              type="button"
+              onClick={() => void markAllNotificationsRead()}
+              className="inline-flex items-center gap-1 text-xs font-bold text-[#080808] dark:text-[#F8F7EF] hover:underline underline-offset-4 cursor-pointer"
+            >
+              <CheckCheck className="h-3.5 w-3.5" />
+              Mark all read
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setOpen(false)}
+            aria-label="Close notifications"
+            className="flex h-7 w-7 items-center justify-center border border-[#080808]/35 dark:border-[#F8F7EF]/30 text-[#080808] dark:text-[#F8F7EF] hover:bg-[#080808] hover:text-[#F1F56A] dark:hover:bg-[#F1F56A] dark:hover:text-[#080808] transition-colors cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div className="max-h-[min(380px,calc(100vh-190px))] overflow-y-auto divide-y divide-[#080808]/15 dark:divide-[#F8F7EF]/15">
+        {notifications.length === 0 ? (
+          <div className="px-4 py-8 text-center">
+            <p className="text-sm font-semibold text-[#080808] dark:text-[#F8F7EF]">
+              All caught up.
+            </p>
+            <p className="mt-1 text-xs text-[#080808]/65 dark:text-[#F8F7EF]/65">
+              Publish slang, earn raises, and unlock new levels to see alerts here.
+            </p>
+          </div>
+        ) : (
+          notifications.slice(0, 20).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => void handleOpenNotification(item)}
+              className={`w-full text-left px-4 py-3.5 flex items-start gap-3 transition-colors cursor-pointer ${
+                item.read
+                  ? 'bg-[#FFFFFF] dark:bg-[#1C1C1C] hover:bg-[#F8F7EF] dark:hover:bg-[#252525]'
+                  : 'bg-[#F1F56A]/25 dark:bg-[#F1F56A]/10 hover:bg-[#F1F56A]/45 dark:hover:bg-[#F1F56A]/15'
+              }`}
+            >
+              <div className="mt-0.5">
+                <NotificationIcon kind={item.kind} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="text-xs font-bold text-[#080808] dark:text-[#F8F7EF]">
+                    {item.title}
+                  </p>
+                  {!item.read && (
+                    <span className="mt-1 h-2 w-2 shrink-0 bg-[#E95B9C]" aria-label="Unread" />
+                  )}
+                </div>
+                <p className="mt-0.5 text-xs leading-relaxed text-[#080808]/80 dark:text-[#F8F7EF]/80">
+                  {item.message}
+                </p>
+                <span className="mt-1.5 block font-mono text-[10px] text-[#080808]/55 dark:text-[#F8F7EF]/55">
+                  {formatIstTimestamp(item.createdAt)} IST
+                </span>
+              </div>
+            </button>
+          ))
+        )}
+      </div>
+    </div>
+  );
+
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={triggerRef} className="relative">
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
@@ -78,80 +169,10 @@ export function NotificationBell({ align = 'right', showLabel = false }: Notific
         {showLabel && <span>Notifications</span>}
       </button>
 
-      {open && (
-        <div
-          role="region"
-          aria-label="In-app notifications"
-          className={`absolute ${
-            align === 'left' ? 'left-0 lg:left-full lg:bottom-0 lg:ml-3' : 'right-0 mt-2'
-          } w-[300px] sm:w-[360px] border-2 border-[#080808] dark:border-[#F1F56A] bg-[#F8F7EF] dark:bg-[#1C1C1C] editorial-shadow z-50`}
-        >
-          <div className="flex items-center justify-between gap-3 border-b-2 border-[#080808] dark:border-[#F8F7EF]/20 bg-[#F1F56A] dark:bg-[#252525] px-4 py-3">
-            <span className="font-display text-sm tracking-tight text-[#080808] dark:text-[#F1F56A]">
-              NOTIFICATIONS
-            </span>
-            {unreadNotificationsCount > 0 && (
-              <button
-                type="button"
-                onClick={() => void markAllNotificationsRead()}
-                className="inline-flex items-center gap-1 text-xs font-bold text-[#080808] dark:text-[#F8F7EF] hover:underline underline-offset-4 cursor-pointer"
-              >
-                <CheckCheck className="h-3.5 w-3.5" />
-                Mark all read
-              </button>
-            )}
-          </div>
-
-          <div className="max-h-[380px] overflow-y-auto divide-y divide-[#080808]/15 dark:divide-[#F8F7EF]/15">
-            {notifications.length === 0 ? (
-              <div className="px-4 py-8 text-center">
-                <p className="text-sm font-semibold text-[#080808] dark:text-[#F8F7EF]">
-                  All caught up.
-                </p>
-                <p className="mt-1 text-xs text-[#080808]/65 dark:text-[#F8F7EF]/65">
-                  Publish slang, earn raises, and unlock new levels to see alerts here.
-                </p>
-              </div>
-            ) : (
-              notifications.slice(0, 20).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => void handleOpenNotification(item)}
-                  className={`w-full text-left px-4 py-3.5 flex items-start gap-3 transition-colors cursor-pointer ${
-                    item.read
-                      ? 'bg-[#FFFFFF] dark:bg-[#1C1C1C] hover:bg-[#F8F7EF] dark:hover:bg-[#252525]'
-                      : 'bg-[#F1F56A]/25 dark:bg-[#F1F56A]/10 hover:bg-[#F1F56A]/45 dark:hover:bg-[#F1F56A]/15'
-                  }`}
-                >
-                  <div className="mt-0.5">
-                    <NotificationIcon kind={item.kind} />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="text-xs font-bold text-[#080808] dark:text-[#F8F7EF]">
-                        {item.title}
-                      </p>
-                      {!item.read && (
-                        <span
-                          className="mt-1 h-2 w-2 shrink-0 bg-[#E95B9C]"
-                          aria-label="Unread"
-                        />
-                      )}
-                    </div>
-                    <p className="mt-0.5 text-xs leading-relaxed text-[#080808]/80 dark:text-[#F8F7EF]/80">
-                      {item.message}
-                    </p>
-                    <span className="mt-1.5 block font-mono text-[10px] text-[#080808]/55 dark:text-[#F8F7EF]/55">
-                      {formatIstTimestamp(item.createdAt)} IST
-                    </span>
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
-        </div>
-      )}
+      {open &&
+        (align === 'right' && typeof document !== 'undefined'
+          ? createPortal(panelContent, document.body)
+          : panelContent)}
     </div>
   );
 }
