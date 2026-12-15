@@ -16,6 +16,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   Timestamp,
   updateDoc,
@@ -23,6 +24,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { computeFollowTransition, computeReconciledCounts } from '../lib/followLogic';
 import {
   CUSTOM_ROLE_UNLOCK_LEVEL,
   FOLLOWER_MILESTONES,
@@ -44,6 +46,7 @@ import {
 } from '../lib/xpLogic';
 import { getSyncedNow, syncServerTime } from '../lib/serverTime';
 import {
+  buildLegacyFollowedXpProfilePayload,
   ensureXpProfileExists,
   parseXpProfileDoc,
   stageXpAwardOnBatch,
@@ -76,6 +79,7 @@ interface XpContextValue {
   istMonthKey: string;
   getXpProfileByUid: (uid: string | undefined) => XpProfile | null;
   getXpProfileByUsername: (username: string | undefined) => XpProfile | null;
+  watchXpProfile: (targetUid: string) => () => void;
   dismissCelebration: () => Promise<void>;
   recordSlangShare: (entry: SlangEntry) => Promise<{
     sharerAwarded: boolean;
@@ -85,7 +89,10 @@ interface XpContextValue {
   refreshDailyChallenges: () => Promise<void>;
   saveCustomRoleTitle: (rawTitle: string | null) => Promise<{ ok: boolean; error?: string }>;
   checkIsFollowing: (targetUid: string) => Promise<boolean>;
-  toggleFollowUser: (targetProfile: UserProfile) => Promise<{
+  toggleFollowUser: (
+    targetProfile: UserProfile,
+    desiredFollowing?: boolean
+  ) => Promise<{
     ok: boolean;
     following: boolean;
     error?: string;
@@ -112,6 +119,7 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
 
   const [ownXpProfile, setOwnXpProfile] = useState<XpProfile | null>(null);
   const [publicXpProfiles, setPublicXpProfiles] = useState<XpProfile[]>([]);
+  const [watchedXpProfiles, setWatchedXpProfiles] = useState<Record<string, XpProfile>>({});
   const [xpTransactions, setXpTransactions] = useState<XpTransaction[]>([]);
   const [notifications, setNotifications] = useState<UserNotification[]>([]);
   const [dailyChallenges, setDailyChallenges] = useState<DailyChallengeStatus[]>([]);
@@ -122,6 +130,9 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
 
   const initInFlightRef = useRef<string | null>(null);
   const loginClaimAttemptedRef = useRef<string | null>(null);
+  const reconcileAttemptedRef = useRef<string | null>(null);
+  const followInFlightRef = useRef<Set<string>>(new Set());
+  const watchEntriesRef = useRef<Map<string, { count: number; unsub: () => void }>>(new Map());
 
   const getNow = useCallback(() => getSyncedNow(), []);
 
@@ -172,6 +183,7 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
       setActiveCelebration(null);
       initInFlightRef.current = null;
       loginClaimAttemptedRef.current = null;
+      reconcileAttemptedRef.current = null;
       return;
     }
 
@@ -320,6 +332,74 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
     };
   }, [authReady, timeSynced, uid, currentUser, firebaseUser?.emailVerified, getNow]);
+
+  // 3b. Safe one-time reconciliation of legacy follower/following counts against actual subcollections
+  useEffect(() => {
+    if (
+      !authReady ||
+      !uid ||
+      !firebaseUser?.emailVerified ||
+      !ownXpProfile ||
+      ownXpProfile.countsReconciled
+    ) {
+      return;
+    }
+    if (reconcileAttemptedRef.current === uid) return;
+    reconcileAttemptedRef.current = uid;
+
+    let cancelled = false;
+
+    const reconcile = async () => {
+      try {
+        const [followersSnap, followingSnap] = await Promise.all([
+          getDocs(query(collection(db, 'profiles', uid, 'followers'), limit(100))),
+          getDocs(query(collection(db, 'profiles', uid, 'following'), limit(100))),
+        ]);
+        if (cancelled) return;
+
+        const actualFollowerUids = followersSnap.docs.map((d) => d.id);
+        const actualFollowingUids = followingSnap.docs.map((d) => d.id);
+        const xpRef = doc(db, 'xpProfiles', uid);
+
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(xpRef);
+          if (!snap.exists()) return;
+          const raw = snap.data() as Record<string, unknown>;
+          if (raw.countsReconciled === true) return;
+
+          const parsed = parseXpProfileDoc(snap.id, raw);
+          const rec = computeReconciledCounts({
+            storedFollowersCount: parsed.followersCount,
+            storedLifetimeUniqueFollowers: parsed.lifetimeUniqueFollowers,
+            storedFollowingCount: parsed.followingCount,
+            hasFollowingCountField: typeof raw.followingCount === 'number',
+            hasReconciledFlag: raw.countsReconciled === true,
+            actualFollowerUids,
+            actualFollowingUids,
+          });
+
+          if (!rec.needsReconcile) return;
+
+          tx.update(xpRef, {
+            followersCount: rec.followersCount,
+            lifetimeUniqueFollowers: rec.lifetimeUniqueFollowers,
+            followingCount: rec.followingCount,
+            lastFollowTargetUid: rec.witnessUid,
+            countsReconciled: true,
+            updatedAt: serverTimestamp(),
+          });
+        });
+      } catch (err) {
+        console.warn('Follower/following count reconciliation skipped:', err);
+      }
+    };
+
+    void reconcile();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, uid, firebaseUser?.emailVerified, ownXpProfile]);
 
   // 4. Detect level-up transitions and trigger celebration modal once per level
   useEffect(() => {
@@ -661,7 +741,58 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
     [firebaseUser, uid, ownXpProfile]
   );
 
-  // 8. Follow / Unfollow + Lifetime Unique Follower Milestones (+20 XP at 10, 25, 50, 100, 250)
+  // 8. Live XP Profile subscription for any viewed user (works beyond top-100 leaderboard cache)
+  const watchXpProfile = useCallback((targetUid: string) => {
+    if (!targetUid || targetUid.startsWith('usr_')) {
+      return () => {};
+    }
+
+    const existing = watchEntriesRef.current.get(targetUid);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      const unsub = onSnapshot(
+        doc(db, 'xpProfiles', targetUid),
+        (snap) => {
+          if (snap.exists()) {
+            const parsed = parseXpProfileDoc(snap.id, snap.data() as Record<string, unknown>);
+            setWatchedXpProfiles((prev) => ({ ...prev, [targetUid]: parsed }));
+          } else {
+            setWatchedXpProfiles((prev) => {
+              if (!(targetUid in prev)) return prev;
+              const next = { ...prev };
+              delete next[targetUid];
+              return next;
+            });
+          }
+        },
+        () => {
+          // Ignore transient offline listener issues
+        }
+      );
+      watchEntriesRef.current.set(targetUid, { count: 1, unsub });
+    }
+
+    return () => {
+      const entry = watchEntriesRef.current.get(targetUid);
+      if (!entry) return;
+      entry.count -= 1;
+      if (entry.count <= 0) {
+        entry.unsub();
+        watchEntriesRef.current.delete(targetUid);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const entriesMap = watchEntriesRef.current;
+    return () => {
+      entriesMap.forEach((entry) => entry.unsub());
+      entriesMap.clear();
+    };
+  }, []);
+
+  // 8b. Atomic Follow / Unfollow + Synchronized Followers/Following Counts + Milestones
   const checkIsFollowing = useCallback(
     async (targetUid: string): Promise<boolean> => {
       if (!uid || !targetUid || targetUid === uid) return false;
@@ -677,11 +808,19 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
 
   const toggleFollowUser = useCallback(
     async (
-      targetProfile: UserProfile
+      targetProfile: UserProfile,
+      desiredFollowing?: boolean
     ): Promise<{ ok: boolean; following: boolean; error?: string }> => {
       if (!firebaseUser || !currentUser || !uid) {
         openAuthModal('Sign in with Google to follow creators.');
         return { ok: false, following: false, error: 'Sign in required.' };
+      }
+      if (!firebaseUser.emailVerified) {
+        return {
+          ok: false,
+          following: false,
+          error: 'Please verify your Google account email to follow creators.',
+        };
       }
       if (targetProfile.id === uid) {
         return { ok: false, following: false, error: 'You cannot follow yourself.' };
@@ -696,90 +835,231 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
       }
 
       const targetUid = targetProfile.id;
+
+      // Prevent overlapping duplicate clicks against the same target account
+      if (followInFlightRef.current.has(targetUid)) {
+        return {
+          ok: false,
+          following: Boolean(desiredFollowing),
+          error: 'Follow update already in progress.',
+        };
+      }
+      followInFlightRef.current.add(targetUid);
+
       const followerRef = doc(db, 'profiles', targetUid, 'followers', uid);
       const followingMirrorRef = doc(db, 'profiles', uid, 'following', targetUid);
       const uniqueFollowerRef = doc(db, 'profiles', targetUid, 'uniqueFollowers', uid);
       const targetXpRef = doc(db, 'xpProfiles', targetUid);
+      const targetProfileRef = doc(db, 'profiles', targetUid);
+      const actorXpRef = doc(db, 'xpProfiles', uid);
 
       try {
-        const [followerSnap, uniqueSnap, targetXpSnap] = await Promise.all([
-          getDoc(followerRef),
-          getDoc(uniqueFollowerRef),
-          getDoc(targetXpRef),
-        ]);
+        const now = getNow();
 
-        const alreadyFollowing = followerSnap.exists();
-        const batch = writeBatch(db);
-
-        if (alreadyFollowing) {
-          batch.delete(followerRef);
-          batch.delete(followingMirrorRef);
-          if (targetXpSnap.exists()) {
-            const parsed = parseXpProfileDoc(
-              targetXpSnap.id,
-              targetXpSnap.data() as Record<string, unknown>
-            );
-            batch.update(targetXpRef, {
-              followersCount: Math.max(0, parsed.followersCount - 1),
-              lifetimeUniqueFollowers: parsed.lifetimeUniqueFollowers,
-              updatedAt: serverTimestamp(),
-            });
-          }
-          await batch.commit();
-          return { ok: true, following: false };
-        }
-
-        // Following!
-        const isFirstUniqueFollow = !uniqueSnap.exists();
-        batch.set(followerRef, {
-          followerUid: uid,
-          targetUid,
-          createdAt: serverTimestamp(),
-        });
-        batch.set(followingMirrorRef, {
-          followerUid: uid,
-          targetUid,
-          createdAt: serverTimestamp(),
-        });
-        if (isFirstUniqueFollow) {
-          batch.set(uniqueFollowerRef, {
-            followerUid: uid,
-            targetUid,
-            createdAt: serverTimestamp(),
-          });
-        }
-
-        let nextLifetimeUnique = 0;
-        let updatedTargetXp: XpProfile | null = null;
-
-        if (targetXpSnap.exists()) {
-          const parsed = parseXpProfileDoc(
-            targetXpSnap.id,
-            targetXpSnap.data() as Record<string, unknown>
-          );
-          nextLifetimeUnique = isFirstUniqueFollow
-            ? parsed.lifetimeUniqueFollowers + 1
-            : parsed.lifetimeUniqueFollowers;
-          batch.update(targetXpRef, {
-            followersCount: parsed.followersCount + 1,
-            lifetimeUniqueFollowers: nextLifetimeUnique,
-            updatedAt: serverTimestamp(),
-          });
-          updatedTargetXp = {
-            ...parsed,
-            followersCount: parsed.followersCount + 1,
-            lifetimeUniqueFollowers: nextLifetimeUnique,
+        // Ensure the acting user has an xpProfiles/{uid} doc so followingCount updates atomically
+        const ensuredActor = await ensureXpProfileExists(
+          uid,
+          currentUser.username,
+          currentUser.avatarUrl,
+          now
+        );
+        if (!ensuredActor) {
+          return {
+            ok: false,
+            following: false,
+            error: 'Could not initialize your profile stats. Please try again.',
           };
         }
 
-        await batch.commit();
+        const txResult = await runTransaction(db, async (tx) => {
+          const [followerSnap, followingMirrorSnap, uniqueSnap, targetXpSnap, actorXpSnap] =
+            await Promise.all([
+              tx.get(followerRef),
+              tx.get(followingMirrorRef),
+              tx.get(uniqueFollowerRef),
+              tx.get(targetXpRef),
+              tx.get(actorXpRef),
+            ]);
+
+          const targetProfileSnap = !targetXpSnap.exists()
+            ? await tx.get(targetProfileRef)
+            : null;
+
+          const parsedTargetXp = targetXpSnap.exists()
+            ? parseXpProfileDoc(targetXpSnap.id, targetXpSnap.data() as Record<string, unknown>)
+            : null;
+          const parsedActorXp = actorXpSnap.exists()
+            ? parseXpProfileDoc(actorXpSnap.id, actorXpSnap.data() as Record<string, unknown>)
+            : ensuredActor;
+
+          const plan = computeFollowTransition({
+            actorUid: uid,
+            targetUid,
+            desiredFollowing,
+            actor: {
+              followingCount: parsedActorXp.followingCount,
+              hasFollowingDoc: followingMirrorSnap.exists(),
+            },
+            target: {
+              followersCount: parsedTargetXp?.followersCount ?? 0,
+              lifetimeUniqueFollowers: parsedTargetXp?.lifetimeUniqueFollowers ?? 0,
+              hasFollowerDoc: followerSnap.exists(),
+              hasUniqueFollowerDoc: uniqueSnap.exists(),
+            },
+          });
+
+          if (!plan.ok || !plan.changed) {
+            return {
+              ok: plan.ok,
+              error: plan.error,
+              following: plan.following,
+              isFirstUniqueFollow: false,
+              nextLifetimeUnique: parsedTargetXp?.lifetimeUniqueFollowers ?? 0,
+              updatedTargetXp: parsedTargetXp,
+              updatedActorXp: parsedActorXp,
+            };
+          }
+
+          let nextTargetXpSnapshot: XpProfile | null = parsedTargetXp;
+
+          if (plan.following) {
+            if (plan.writeFollowerDoc) {
+              tx.set(followerRef, {
+                followerUid: uid,
+                targetUid,
+                createdAt: serverTimestamp(),
+              });
+            }
+            if (plan.writeFollowingDoc) {
+              tx.set(followingMirrorRef, {
+                followerUid: uid,
+                targetUid,
+                createdAt: serverTimestamp(),
+              });
+            }
+            if (plan.writeUniqueFollowerDoc) {
+              tx.set(uniqueFollowerRef, {
+                followerUid: uid,
+                targetUid,
+                createdAt: serverTimestamp(),
+              });
+            }
+
+            if (plan.updateTargetXp) {
+              if (parsedTargetXp) {
+                tx.update(targetXpRef, {
+                  followersCount: plan.nextTargetFollowersCount,
+                  lifetimeUniqueFollowers: plan.nextTargetLifetimeUniqueFollowers,
+                  updatedAt: serverTimestamp(),
+                });
+                nextTargetXpSnapshot = {
+                  ...parsedTargetXp,
+                  followersCount: plan.nextTargetFollowersCount,
+                  lifetimeUniqueFollowers: plan.nextTargetLifetimeUniqueFollowers,
+                };
+              } else if (targetProfileSnap && targetProfileSnap.exists()) {
+                const profData = targetProfileSnap.data() as Record<string, unknown>;
+                const targetUsername =
+                  typeof profData.username === 'string' && profData.username
+                    ? profData.username
+                    : targetProfile.username;
+                const targetAvatar =
+                  typeof profData.avatarUrl === 'string' ? profData.avatarUrl : '';
+                const bootstrapPayload = buildLegacyFollowedXpProfilePayload(
+                  targetUid,
+                  targetUsername,
+                  targetAvatar,
+                  now
+                );
+                tx.set(targetXpRef, bootstrapPayload);
+                nextTargetXpSnapshot = parseXpProfileDoc(
+                  targetUid,
+                  bootstrapPayload as unknown as Record<string, unknown>
+                );
+              } else {
+                throw new Error('Target profile could not be found.');
+              }
+            }
+
+            if (plan.updateActorXp && actorXpSnap.exists()) {
+              tx.update(actorXpRef, {
+                followingCount: plan.nextActorFollowingCount,
+                lastFollowTargetUid: targetUid,
+                updatedAt: serverTimestamp(),
+              });
+            }
+          } else {
+            if (plan.deleteFollowerDoc) {
+              tx.delete(followerRef);
+            }
+            if (plan.deleteFollowingDoc) {
+              tx.delete(followingMirrorRef);
+            }
+            if (plan.updateTargetXp && parsedTargetXp) {
+              tx.update(targetXpRef, {
+                followersCount: plan.nextTargetFollowersCount,
+                lifetimeUniqueFollowers: plan.nextTargetLifetimeUniqueFollowers,
+                updatedAt: serverTimestamp(),
+              });
+              nextTargetXpSnapshot = {
+                ...parsedTargetXp,
+                followersCount: plan.nextTargetFollowersCount,
+                lifetimeUniqueFollowers: plan.nextTargetLifetimeUniqueFollowers,
+              };
+            }
+            if (plan.updateActorXp && actorXpSnap.exists()) {
+              tx.update(actorXpRef, {
+                followingCount: plan.nextActorFollowingCount,
+                lastFollowTargetUid: targetUid,
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+
+          const nextActorXpSnapshot: XpProfile = {
+            ...parsedActorXp,
+            followingCount: plan.nextActorFollowingCount,
+          };
+
+          return {
+            ok: true,
+            following: plan.following,
+            isFirstUniqueFollow: plan.following && plan.writeUniqueFollowerDoc,
+            nextLifetimeUnique: plan.nextTargetLifetimeUniqueFollowers,
+            updatedTargetXp: nextTargetXpSnapshot,
+            updatedActorXp: nextActorXpSnapshot,
+          };
+        });
+
+        if (!txResult.ok) {
+          return {
+            ok: false,
+            following: txResult.following,
+            error: txResult.error ?? 'Could not update follow status right now.',
+          };
+        }
+
+        // Immediately sync local caches for instant UI feedback before snapshots round-trip
+        if (txResult.updatedTargetXp) {
+          const syncedTarget = txResult.updatedTargetXp;
+          setWatchedXpProfiles((prev) => ({ ...prev, [targetUid]: syncedTarget }));
+          setPublicXpProfiles((prev) =>
+            prev.some((p) => p.uid === targetUid)
+              ? prev.map((p) => (p.uid === targetUid ? syncedTarget : p))
+              : prev
+          );
+        }
+        if (txResult.updatedActorXp) {
+          const syncedActor = txResult.updatedActorXp;
+          setOwnXpProfile((prev) => (prev && prev.uid === uid ? syncedActor : prev));
+        }
 
         // Check follower milestone reward (+20 XP at 10, 25, 50, 100, 250 lifetime unique followers)
-        if (isFirstUniqueFollow && updatedTargetXp) {
+        if (txResult.isFirstUniqueFollow && txResult.updatedTargetXp) {
           try {
             const claimedSet = new Set<number>();
             for (const m of FOLLOWER_MILESTONES) {
-              if (nextLifetimeUnique >= m) {
+              if (txResult.nextLifetimeUnique >= m) {
                 const evSnap = await getDoc(
                   doc(db, 'xpEvents', makeFollowerMilestoneEventId(targetUid, m))
                 );
@@ -788,12 +1068,15 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
                 }
               }
             }
-            const nextMilestone = getNextEligibleFollowerMilestone(nextLifetimeUnique, claimedSet);
+            const nextMilestone = getNextEligibleFollowerMilestone(
+              txResult.nextLifetimeUnique,
+              claimedSet
+            );
             if (nextMilestone !== null) {
               const milestoneEventId = makeFollowerMilestoneEventId(targetUid, nextMilestone);
               const rewardBatch = writeBatch(db);
               stageXpAwardOnBatch(rewardBatch, {
-                targetProfile: updatedTargetXp,
+                targetProfile: txResult.updatedTargetXp,
                 actorUid: uid,
                 eventId: milestoneEventId,
                 type: 'follower_milestone',
@@ -813,9 +1096,16 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        return { ok: true, following: true };
-      } catch {
-        return { ok: false, following: false, error: 'Could not update follow status right now.' };
+        return { ok: true, following: txResult.following };
+      } catch (err) {
+        console.error('[Follow] Failed to synchronize follow state:', err);
+        return {
+          ok: false,
+          following: false,
+          error: 'Could not update follow status right now. Please try again.',
+        };
+      } finally {
+        followInFlightRef.current.delete(targetUid);
       }
     },
     [firebaseUser, currentUser, uid, openAuthModal, getNow]
@@ -934,17 +1224,20 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
     [getNow, ownXpProfile]
   );
 
-  // Lookup maps for rendering Role Badges beside usernames across Slangur
+  // Lookup maps for rendering Role Badges & live counts beside usernames across Slangur
   const xpProfilesByUid = useMemo(() => {
     const map: Record<string, XpProfile> = {};
     publicXpProfiles.forEach((p) => {
+      map[p.uid] = p;
+    });
+    Object.values(watchedXpProfiles).forEach((p) => {
       map[p.uid] = p;
     });
     if (ownXpProfile) {
       map[ownXpProfile.uid] = ownXpProfile;
     }
     return map;
-  }, [publicXpProfiles, ownXpProfile]);
+  }, [publicXpProfiles, watchedXpProfiles, ownXpProfile]);
 
   const xpProfilesByUsernameLower = useMemo(() => {
     const map: Record<string, XpProfile> = {};
@@ -985,6 +1278,7 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
       istMonthKey,
       getXpProfileByUid,
       getXpProfileByUsername,
+      watchXpProfile,
       dismissCelebration,
       recordSlangShare,
       claimDailyChallenge,
@@ -1010,6 +1304,7 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
       istMonthKey,
       getXpProfileByUid,
       getXpProfileByUsername,
+      watchXpProfile,
       dismissCelebration,
       recordSlangShare,
       claimDailyChallenge,

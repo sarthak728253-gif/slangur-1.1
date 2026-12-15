@@ -306,7 +306,7 @@ service cloud.firestore {
         && data.uid == request.auth.uid
         && isValidId(data.slangId)
         && data.slangId == slangId
-        && (data.direction == 'up' || data.direction == 'down')
+        && data.direction == 'up'
         && data.updatedAt is timestamp;
     }
 
@@ -352,6 +352,9 @@ service cloud.firestore {
           'lastLoginRewardDate',
           'followersCount',
           'lifetimeUniqueFollowers',
+          'followingCount',
+          'lastFollowTargetUid',
+          'countsReconciled',
           'lastCelebratedLevel',
           'lastEventId',
           'createdAt',
@@ -394,6 +397,9 @@ service cloud.firestore {
         && data.followersCount >= 0
         && data.lifetimeUniqueFollowers is int
         && data.lifetimeUniqueFollowers >= 0
+        && (!('followingCount' in data) || (data.followingCount is int && data.followingCount >= 0))
+        && (!('lastFollowTargetUid' in data) || (data.lastFollowTargetUid is string && (data.lastFollowTargetUid == '' || isValidId(data.lastFollowTargetUid))))
+        && (!('countsReconciled' in data) || data.countsReconciled is bool)
         && data.lastCelebratedLevel is int
         && data.lastCelebratedLevel >= 1
         && data.lastCelebratedLevel <= data.level
@@ -634,7 +640,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Atomic Raise/Drag score + uniqueRaisers verification against caller's vote doc
+    // Atomic Raise-only score + uniqueRaisers verification against caller's vote doc
     function isAtomicVoteScoreUpdate(slangId) {
       let hadVote = exists(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId));
       let hasVoteAfter = existsAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId));
@@ -653,22 +659,23 @@ service cloud.firestore {
           && nextUnique == prevUnique
       );
 
-      // Creators cannot raise their own slang
+      // Creators cannot raise their own slang; drag ('down') creation is disabled
       return (!becomingRaise || existing().creatorUid != request.auth.uid)
         && uniqueCountValid
         && (
-          (!hadVote && hasVoteAfter && (
-            (delta == 1 && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'up') ||
-            (delta == -1 && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'down')
-          ))
-          || (hadVote && hasVoteAfter && (
-            (delta == 2 && get(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'down' && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'up') ||
-            (delta == -2 && get(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'up' && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'down')
-          ))
-          || (hadVote && !hasVoteAfter && (
-            (delta == -1 && get(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'up') ||
-            (delta == 1 && get(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'down')
-          ))
+          (!hadVote && hasVoteAfter
+            && delta == 1
+            && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'up'
+          )
+          || (hadVote && hasVoteAfter
+            && delta == 2
+            && get(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'down'
+            && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'up'
+          )
+          || (hadVote && !hasVoteAfter
+            && delta == -1
+            && get(/databases/$(database)/documents/profiles/$(request.auth.uid)/votes/$(slangId)).data.direction == 'up'
+          )
         );
     }
 
@@ -824,6 +831,7 @@ service cloud.firestore {
         && incoming().avatarUrl == existing().avatarUrl
         && incoming().followersCount == existing().followersCount
         && incoming().lifetimeUniqueFollowers == existing().lifetimeUniqueFollowers
+        && (('followingCount' in incoming()) ? incoming().followingCount : 0) == (('followingCount' in existing()) ? existing().followingCount : 0)
         && incoming().lastCelebratedLevel == existing().lastCelebratedLevel
         && incoming().weeklyXp == (sameWeek ? existing().weeklyXp + delta : delta)
         && incoming().monthlyXp == (sameMonth ? existing().monthlyXp + delta : delta)
@@ -855,6 +863,7 @@ service cloud.firestore {
         (
           !hadFollow
           && hasFollowAfter
+          && existsAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/following/$(userId))
           && incoming().followersCount == existing().followersCount + 1
           && incoming().lifetimeUniqueFollowers == (
             isNewUnique
@@ -865,10 +874,73 @@ service cloud.firestore {
         || (
           hadFollow
           && !hasFollowAfter
-          && incoming().followersCount == existing().followersCount - 1
+          && !existsAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/following/$(userId))
+          && incoming().followersCount == (existing().followersCount > 0 ? existing().followersCount - 1 : 0)
           && incoming().lifetimeUniqueFollowers == existing().lifetimeUniqueFollowers
         )
       );
+    }
+
+    function isAtomicFollowingCountUpdate(userId) {
+      let targetUid = ('lastFollowTargetUid' in incoming()) ? incoming().lastFollowTargetUid : '';
+      let validTarget = isValidId(targetUid) && targetUid != userId;
+      let hadFollowing = validTarget
+        && exists(/databases/$(database)/documents/profiles/$(userId)/following/$(targetUid));
+      let hasFollowingAfter = validTarget
+        && existsAfter(/databases/$(database)/documents/profiles/$(userId)/following/$(targetUid));
+      let prevFollowing = ('followingCount' in existing()) ? existing().followingCount : 0;
+      let nextFollowing = ('followingCount' in incoming()) ? incoming().followingCount : prevFollowing;
+
+      return validTarget
+        && (
+          (
+            !hadFollowing
+            && hasFollowingAfter
+            && existsAfter(/databases/$(database)/documents/profiles/$(targetUid)/followers/$(userId))
+            && nextFollowing == prevFollowing + 1
+          )
+          || (
+            hadFollowing
+            && !hasFollowingAfter
+            && !existsAfter(/databases/$(database)/documents/profiles/$(targetUid)/followers/$(userId))
+            && nextFollowing == (prevFollowing > 0 ? prevFollowing - 1 : 0)
+          )
+        );
+    }
+
+    function isValidOneTimeOwnerCountReconcile(userId) {
+      let prevReconciled = ('countsReconciled' in existing()) ? existing().countsReconciled : false;
+      let prevFollowing = ('followingCount' in existing()) ? existing().followingCount : 0;
+      let nextFollowing = ('followingCount' in incoming()) ? incoming().followingCount : 0;
+      let witnessUid = ('lastFollowTargetUid' in incoming()) ? incoming().lastFollowTargetUid : '';
+
+      return isOwner(userId)
+        && prevReconciled == false
+        && ('countsReconciled' in incoming())
+        && incoming().countsReconciled == true
+        && ('followingCount' in incoming())
+        && (incoming().followersCount <= 100 || incoming().followersCount == existing().followersCount)
+        && (nextFollowing <= 100 || nextFollowing == prevFollowing)
+        && incoming().lifetimeUniqueFollowers >= existing().lifetimeUniqueFollowers
+        && incoming().lifetimeUniqueFollowers >= incoming().followersCount
+        && incoming().lifetimeUniqueFollowers <= existing().lifetimeUniqueFollowers + 100
+        && (
+          (
+            incoming().followersCount > existing().followersCount
+            && isValidId(witnessUid)
+            && exists(/databases/$(database)/documents/profiles/$(userId)/followers/$(witnessUid))
+          )
+          || (
+            incoming().followersCount <= existing().followersCount
+            && nextFollowing > prevFollowing
+            && isValidId(witnessUid)
+            && exists(/databases/$(database)/documents/profiles/$(userId)/following/$(witnessUid))
+          )
+          || (
+            incoming().followersCount <= existing().followersCount
+            && nextFollowing <= prevFollowing
+          )
+        );
     }
 
     // --- Collection Rules ---
@@ -931,14 +1003,37 @@ service cloud.firestore {
           && incoming().followerUid == request.auth.uid
           && incoming().targetUid == userId
           && incoming().createdAt == request.time
-          && exists(/databases/$(database)/documents/profiles/$(userId));
+          && exists(/databases/$(database)/documents/profiles/$(userId))
+          && existsAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/following/$(userId))
+          && existsAfter(/databases/$(database)/documents/xpProfiles/$(userId))
+          && (
+            (
+              !exists(/databases/$(database)/documents/xpProfiles/$(userId))
+              && getAfter(/databases/$(database)/documents/xpProfiles/$(userId)).data.followersCount == 1
+            )
+            || (
+              exists(/databases/$(database)/documents/xpProfiles/$(userId))
+              && getAfter(/databases/$(database)/documents/xpProfiles/$(userId)).data.followersCount
+                == get(/databases/$(database)/documents/xpProfiles/$(userId)).data.followersCount + 1
+            )
+          );
 
         allow update: if false;
 
         allow delete: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(followerUid)
-          && followerUid == request.auth.uid;
+          && followerUid == request.auth.uid
+          && !existsAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/following/$(userId))
+          && (
+            !exists(/databases/$(database)/documents/xpProfiles/$(userId))
+            || getAfter(/databases/$(database)/documents/xpProfiles/$(userId)).data.followersCount
+              == (
+                get(/databases/$(database)/documents/xpProfiles/$(userId)).data.followersCount > 0
+                  ? get(/databases/$(database)/documents/xpProfiles/$(userId)).data.followersCount - 1
+                  : 0
+              )
+          );
       }
 
       // Permanent unique lifetime followers (prevents follow/unfollow XP farming)
@@ -976,14 +1071,33 @@ service cloud.firestore {
           && incoming().followerUid == request.auth.uid
           && incoming().targetUid == targetUid
           && incoming().createdAt == request.time
-          && exists(/databases/$(database)/documents/profiles/$(targetUid));
+          && exists(/databases/$(database)/documents/profiles/$(targetUid))
+          && existsAfter(/databases/$(database)/documents/profiles/$(targetUid)/followers/$(request.auth.uid))
+          && exists(/databases/$(database)/documents/xpProfiles/$(request.auth.uid))
+          && getAfter(/databases/$(database)/documents/xpProfiles/$(request.auth.uid)).data.followingCount
+            == (
+              (('followingCount' in get(/databases/$(database)/documents/xpProfiles/$(request.auth.uid)).data)
+                ? get(/databases/$(database)/documents/xpProfiles/$(request.auth.uid)).data.followingCount
+                : 0) + 1
+            );
 
         allow update: if false;
 
         allow delete: if isVerifiedUser()
           && isOwner(userId)
           && isValidId(userId)
-          && isValidId(targetUid);
+          && isValidId(targetUid)
+          && !existsAfter(/databases/$(database)/documents/profiles/$(targetUid)/followers/$(request.auth.uid))
+          && (
+            !exists(/databases/$(database)/documents/xpProfiles/$(request.auth.uid))
+            || getAfter(/databases/$(database)/documents/xpProfiles/$(request.auth.uid)).data.followingCount
+              == (
+                (('followingCount' in get(/databases/$(database)/documents/xpProfiles/$(request.auth.uid)).data)
+                  && get(/databases/$(database)/documents/xpProfiles/$(request.auth.uid)).data.followingCount > 0)
+                  ? get(/databases/$(database)/documents/xpProfiles/$(request.auth.uid)).data.followingCount - 1
+                  : 0
+              )
+          );
       }
 
       // Owner-scoped Saved / Bookmarked slangs
@@ -1028,7 +1142,7 @@ service cloud.firestore {
           && stateId == 'seen';
       }
 
-      // Owner-scoped Raise/Drag votes for Firestore slang entries
+      // Owner-scoped Raise votes for Firestore slang entries
       match /votes/{slangId} {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(slangId);
 
@@ -1044,13 +1158,9 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && exists(/databases/$(database)/documents/profiles/$(userId))
           && exists(/databases/$(database)/documents/slang/$(slangId))
-          && (
-            incoming().direction != 'up'
-            || get(/databases/$(database)/documents/slang/$(slangId)).data.creatorUid != request.auth.uid
-          )
+          && get(/databases/$(database)/documents/slang/$(slangId)).data.creatorUid != request.auth.uid
           && getAfter(/databases/$(database)/documents/slang/$(slangId)).data.score
-            == get(/databases/$(database)/documents/slang/$(slangId)).data.score
-            + (incoming().direction == 'up' ? 1 : -1);
+            == get(/databases/$(database)/documents/slang/$(slangId)).data.score + 1;
 
         allow update: if isVerifiedUser()
           && isOwner(userId)
@@ -1061,28 +1171,25 @@ service cloud.firestore {
           && incoming().slangId == existing().slangId
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['direction', 'updatedAt'])
-          && incoming().direction != existing().direction
+          && existing().direction == 'down'
+          && incoming().direction == 'up'
           && exists(/databases/$(database)/documents/slang/$(slangId))
-          && (
-            incoming().direction != 'up'
-            || get(/databases/$(database)/documents/slang/$(slangId)).data.creatorUid != request.auth.uid
-          )
+          && get(/databases/$(database)/documents/slang/$(slangId)).data.creatorUid != request.auth.uid
           && getAfter(/databases/$(database)/documents/slang/$(slangId)).data.score
-            == get(/databases/$(database)/documents/slang/$(slangId)).data.score
-            + (incoming().direction == 'up' ? 2 : -2);
+            == get(/databases/$(database)/documents/slang/$(slangId)).data.score + 2;
 
         allow delete: if isVerifiedUser()
           && isOwner(userId)
           && isValidId(userId)
           && isValidId(slangId)
           && existing().uid == request.auth.uid
+          && existing().direction == 'up'
           && exists(/databases/$(database)/documents/slang/$(slangId))
           && getAfter(/databases/$(database)/documents/slang/$(slangId)).data.score
-            == get(/databases/$(database)/documents/slang/$(slangId)).data.score
-            + (existing().direction == 'up' ? -1 : 1);
+            == get(/databases/$(database)/documents/slang/$(slangId)).data.score - 1;
       }
 
-      // Owner-scoped Raise/Drag votes for bundled inaugural editorial entries
+      // Owner-scoped Raise votes for bundled inaugural editorial entries
       match /editorialVotes/{slangId} {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(slangId);
 
@@ -1163,7 +1270,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Atomic Raise / Drag score + uniqueRaisesCount transition
+          // Action 1: Atomic Raise score + uniqueRaisesCount transition
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['score', 'uniqueRaisesCount', 'lastEngagementAt', 'updatedAt'])
             && (!('lastEngagementAt' in incoming()) || incoming().lastEngagementAt == request.time)
@@ -1232,7 +1339,6 @@ service cloud.firestore {
 
       // Every newly initialized user starts at strictly 0 XP, Level 1 Newbie
       allow create: if isVerifiedUser()
-        && isOwner(userId)
         && isValidId(userId)
         && isValidXpProfile(incoming(), userId)
         && incoming().xp == 0
@@ -1245,15 +1351,34 @@ service cloud.firestore {
         && incoming().weeklyXp == 0
         && incoming().monthlyXp == 0
         && incoming().lastLoginRewardDate == ''
-        && incoming().followersCount == 0
-        && incoming().lifetimeUniqueFollowers == 0
+        && (!('followingCount' in incoming()) || incoming().followingCount == 0)
+        && (!('lastFollowTargetUid' in incoming()) || incoming().lastFollowTargetUid == '')
         && incoming().lastCelebratedLevel == 1
         && incoming().lastEventId == ''
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          exists(/databases/$(database)/documents/profiles/$(userId))
-          || existsAfter(/databases/$(database)/documents/profiles/$(userId))
+          (
+            isOwner(userId)
+            && incoming().followersCount == 0
+            && incoming().lifetimeUniqueFollowers == 0
+            && (
+              exists(/databases/$(database)/documents/profiles/$(userId))
+              || existsAfter(/databases/$(database)/documents/profiles/$(userId))
+            )
+          )
+          || (
+            userId != request.auth.uid
+            && exists(/databases/$(database)/documents/profiles/$(userId))
+            && incoming().username == get(/databases/$(database)/documents/profiles/$(userId)).data.username
+            && incoming().avatarUrl == get(/databases/$(database)/documents/profiles/$(userId)).data.avatarUrl
+            && incoming().followersCount == 1
+            && incoming().lifetimeUniqueFollowers == 1
+            && !exists(/databases/$(database)/documents/profiles/$(userId)/followers/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/profiles/$(userId)/followers/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/profiles/$(userId)/uniqueFollowers/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)/following/$(userId))
+          )
         );
 
       allow update: if isVerifiedUser()
@@ -1286,7 +1411,7 @@ service cloud.firestore {
             && incoming().lastCelebratedLevel <= existing().level
           )
           ||
-          // Action 4: Atomic follower count update paired with /profiles/{userId}/followers/{callerUid}
+          // Action 4a: Atomic follower count update paired with /profiles/{userId}/followers/{callerUid}
           (
             userId != request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1297,11 +1422,35 @@ service cloud.firestore {
             && isAtomicFollowerCountUpdate(userId)
           )
           ||
+          // Action 4b: Atomic owner following count update paired with /profiles/{userId}/following/{targetUid}
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'followingCount',
+              'lastFollowTargetUid',
+              'updatedAt'
+            ])
+            && isAtomicFollowingCountUpdate(userId)
+          )
+          ||
           // Action 5: Atomic XP award paired with a verified new /xpEvents/{eventId}
           (
             incoming().lastEventId != ''
             && incoming().lastEventId != existing().lastEventId
             && isAtomicXpAwardUpdate(userId)
+          )
+          ||
+          // Action 6: One-time witness-verified owner reconciliation of legacy follower/following counts
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'followersCount',
+              'lifetimeUniqueFollowers',
+              'followingCount',
+              'lastFollowTargetUid',
+              'countsReconciled',
+              'updatedAt'
+            ])
+            && isValidOneTimeOwnerCountReconcile(userId)
           )
         );
 

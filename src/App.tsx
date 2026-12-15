@@ -12,6 +12,7 @@ import { SlangProvider } from './context/SlangContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { XpProvider } from './context/XpContext';
 import { AdminModerationPage } from './pages/AdminModerationPage';
+import { CardStudioPage } from './pages/CardStudioPage';
 import { ExplorePage } from './pages/ExplorePage';
 import { HomePage } from './pages/HomePage';
 import { LeaderboardPage } from './pages/LeaderboardPage';
@@ -48,6 +49,8 @@ function AppShell() {
               <Route path="/explore" element={<ExplorePage />} />
               <Route path="/leaderboard" element={<LeaderboardPage />} />
               <Route path="/slang/:slug" element={<SlangDetailPage />} />
+              <Route path="/studio" element={<CardStudioPage />} />
+              <Route path="/studio/:slug" element={<CardStudioPage />} />
               <Route path="/submit" element={<SubmitSlangPage />} />
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/profile/:username" element={<ProfilePage />} />

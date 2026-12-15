@@ -18,7 +18,7 @@ const INFO_DOCS: Record<
       },
       {
         heading: 'Community-first editorial voice',
-        body: 'Anyone with a Slangur handle can publish a new term live and let community raises and drags decide what rises to the front page. We treat modern slang with the same typographic craft as an independent print magazine.',
+        body: 'Anyone with a Slangur handle can publish a new term live and let community raises decide what rises to the front page. We treat modern slang with the same typographic craft as an independent print magazine.',
       },
     ],
   },
@@ -32,7 +32,7 @@ const INFO_DOCS: Record<
       },
       {
         heading: '02. Avoid duplicate entries',
-        body: 'Before dropping a phrase, search Explore first. If the word already exists, raise or drag it instead of cloning an identical entry.',
+        body: 'Before dropping a phrase, search Explore first. If the word already exists, raise it instead of cloning an identical entry.',
       },
       {
         heading: '03. Keep media clean and original',
@@ -46,7 +46,7 @@ const INFO_DOCS: Record<
     sections: [
       {
         heading: 'Account & cloud storage',
-        body: 'Slangur uses Google Sign-In for authentication and stores your @username, submitted words, raises, drags, and reports securely in Cloud Firestore. Your theme preference stays locally in your browser.',
+        body: 'Slangur uses Google Sign-In for authentication and stores your @username, submitted words, raises, and reports securely in Cloud Firestore. Your theme preference stays locally in your browser.',
       },
       {
         heading: 'Profile visibility control',

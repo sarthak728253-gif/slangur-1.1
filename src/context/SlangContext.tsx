@@ -64,7 +64,6 @@ import {
   SlangSubmissionInput,
   UserProfile,
   ValidationResult,
-  VoteDirection,
   VoteMap,
 } from '../types/slang';
 
@@ -99,7 +98,7 @@ interface SlangContextValue {
     bio: string;
     isPublic: boolean;
   }) => Promise<{ ok: boolean; error?: string }>;
-  voteOnSlang: (slangId: string, direction: VoteDirection) => Promise<void>;
+  voteOnSlang: (slangId: string) => Promise<void>;
   toggleSaveSlang: (entry: SlangEntry) => Promise<{ ok: boolean; saved: boolean }>;
   submitSlang: (input: SlangSubmissionInput) => Promise<{
     entry?: SlangEntry;
@@ -138,6 +137,7 @@ interface SlangContextValue {
     avatarUrl?: string | null;
   }) => Promise<{ ok: boolean; error?: string }>;
   getUserByUsername: (username: string) => UserProfile | undefined;
+  resolveProfileByUsername: (username: string) => Promise<UserProfile | null>;
   getSlangBySlug: (slug: string) => SlangEntry | undefined;
   hasReportedSlang: (slangId: string) => boolean;
 }
@@ -182,6 +182,7 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
   const [cloudEntries, setCloudEntries] = useState<SlangEntry[]>([]);
   const [publicProfiles, setPublicProfiles] = useState<UserProfile[]>([]);
   const [cloudVotes, setCloudVotes] = useState<VoteMap>({});
+  const [legacyCloudDownIds, setLegacyCloudDownIds] = useState<Record<string, boolean>>({});
   const [editorialVotes, setEditorialVotes] = useState<VoteMap>({});
   const [savedRecords, setSavedRecords] = useState<SavedSlangRecord[]>([]);
   const [followingUids, setFollowingUids] = useState<string[]>([]);
@@ -213,6 +214,7 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         setProfileLoaded(true);
         setHasAdminDoc(false);
         setCloudVotes({});
+        setLegacyCloudDownIds({});
         setEditorialVotes({});
         setSavedRecords([]);
         setFollowingUids([]);
@@ -364,13 +366,17 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       query(collection(db, 'profiles', uid, 'votes'), limit(200)),
       (snapshot) => {
         const map: VoteMap = {};
+        const legacyDown: Record<string, boolean> = {};
         snapshot.forEach((snap) => {
           const dir = snap.data().direction;
-          if (dir === 'up' || dir === 'down') {
-            map[snap.id] = dir;
+          if (dir === 'up') {
+            map[snap.id] = 'up';
+          } else if (dir === 'down') {
+            legacyDown[snap.id] = true;
           }
         });
         setCloudVotes(map);
+        setLegacyCloudDownIds(legacyDown);
       },
       (error) => {
         try {
@@ -388,8 +394,8 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         const map: VoteMap = {};
         snapshot.forEach((snap) => {
           const dir = snap.data().direction;
-          if (dir === 'up' || dir === 'down') {
-            map[snap.id] = dir;
+          if (dir === 'up') {
+            map[snap.id] = 'up';
           }
         });
         setEditorialVotes(map);
@@ -558,7 +564,7 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       (seed) => !cloudSlugs.has(seed.slug.toLowerCase())
     ).map((seed) => {
       const vote = editorialVotes[seed.id];
-      const delta = vote === 'up' ? 1 : vote === 'down' ? -1 : 0;
+      const delta = vote === 'up' ? 1 : 0;
       return {
         ...seed,
         score: seed.score + delta,
@@ -698,9 +704,9 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
   );
 
   const voteOnSlang = useCallback(
-    async (slangId: string, direction: VoteDirection) => {
+    async (slangId: string) => {
       if (!firebaseUser) {
-        openAuthModal('Sign in with Google to raise or drag slang words.');
+        openAuthModal('Sign in with Google to raise slang words.');
         return;
       }
       if (!ownProfile) {
@@ -712,16 +718,17 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
 
       if (target.isCloud) {
         // Users cannot raise their own slang
-        if (direction === 'up' && target.creatorUid === firebaseUser.uid) {
+        if (target.creatorUid === firebaseUser.uid) {
           return;
         }
 
-        const currentVote = cloudVotes[slangId];
-        const { nextVote, nextScore } = applyVoteTransition(
-          currentVote,
-          direction,
-          target.score
-        );
+        const currentVote: 'up' | 'down' | undefined =
+          cloudVotes[slangId] === 'up'
+            ? 'up'
+            : legacyCloudDownIds[slangId]
+              ? 'down'
+              : undefined;
+        const { nextVote, nextScore } = applyVoteTransition(currentVote, target.score);
 
         const becomingRaise = nextVote === 'up' && currentVote !== 'up';
         const prevUnique = target.uniqueRaisesCount ?? 0;
@@ -816,7 +823,7 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         }
       } else {
         const currentVote = editorialVotes[slangId];
-        const { nextVote } = applyVoteTransition(currentVote, direction, target.score);
+        const { nextVote } = applyVoteTransition(currentVote, target.score);
         const voteRef = doc(db, 'profiles', firebaseUser.uid, 'editorialVotes', slangId);
         const batch = writeBatch(db);
 
@@ -842,7 +849,7 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [firebaseUser, ownProfile, entries, cloudVotes, editorialVotes, openAuthModal]
+    [firebaseUser, ownProfile, entries, cloudVotes, legacyCloudDownIds, editorialVotes, openAuthModal]
   );
 
   const toggleSaveSlang = useCallback(
@@ -1346,6 +1353,52 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
     [users]
   );
 
+  const resolveProfileByUsername = useCallback(
+    async (username: string): Promise<UserProfile | null> => {
+      const clean = username.trim().replace(/^@/, '').toLowerCase();
+      if (!clean) return null;
+
+      const cached = users.find((u) => u.username.toLowerCase() === clean);
+      if (cached) return cached;
+
+      try {
+        const claimSnap = await getDoc(doc(db, 'usernames', clean));
+        if (!claimSnap.exists()) return null;
+
+        const claimData = claimSnap.data();
+        const targetUid = String(claimData.uid ?? '');
+        if (!targetUid) return null;
+
+        try {
+          const profileSnap = await getDoc(doc(db, 'profiles', targetUid));
+          if (!profileSnap.exists()) return null;
+          const d = profileSnap.data();
+          return {
+            id: profileSnap.id,
+            username: String(d.username ?? claimData.username ?? clean),
+            bio: String(d.bio ?? ''),
+            avatarUrl: d.avatarUrl ? String(d.avatarUrl) : null,
+            joinedAt: toIsoDate(d.createdAt),
+            isPublic: Boolean(d.isPublic),
+          };
+        } catch {
+          // Profile exists via username claim but is private to non-owners
+          return {
+            id: targetUid,
+            username: String(claimData.username ?? clean),
+            bio: '',
+            avatarUrl: null,
+            joinedAt: toIsoDate(claimData.createdAt),
+            isPublic: false,
+          };
+        }
+      } catch {
+        return null;
+      }
+    },
+    [users]
+  );
+
   const getSlangBySlug = useCallback(
     (slug: string) => {
       return entries.find((e) => e.slug.toLowerCase() === slug.toLowerCase());
@@ -1398,6 +1451,7 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       removeSlangAndResolveReport,
       updateCurrentUserProfile,
       getUserByUsername,
+      resolveProfileByUsername,
       getSlangBySlug,
       hasReportedSlang,
     }),
@@ -1438,6 +1492,7 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       removeSlangAndResolveReport,
       updateCurrentUserProfile,
       getUserByUsername,
+      resolveProfileByUsername,
       getSlangBySlug,
       hasReportedSlang,
     ]

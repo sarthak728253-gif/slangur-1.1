@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Bookmark, Globe, Lock, LogIn, Trash2, Upload } from 'lucide-react';
+import { Bookmark, Globe, Lock, LogIn, Sparkles, Trash2, Upload } from 'lucide-react';
 import { Button, LinkButton } from '../components/Button';
 import { DailyChallengesCard } from '../components/DailyChallengesCard';
 import { EditorialModal } from '../components/EditorialModal';
@@ -18,6 +18,7 @@ import {
   formatMonthYear,
   isValidEditorialImageUrl,
 } from '../lib/slangLogic';
+import { UserProfile } from '../types/slang';
 
 type ProfileTab = 'slang' | 'saved' | 'raised' | 'xp-history' | 'about';
 
@@ -30,10 +31,12 @@ export function ProfilePage() {
     currentUser,
     currentUserVotes,
     savedRecords,
+    followingUids,
     toggleSaveSlang,
     openAuthModal,
     signOutUser,
     getUserByUsername,
+    resolveProfileByUsername,
     updateCurrentUserProfile,
     deleteSlangEntry,
   } = useSlang();
@@ -43,11 +46,41 @@ export function ProfilePage() {
     xpTransactions,
     getXpProfileByUid,
     getXpProfileByUsername,
+    watchXpProfile,
     checkIsFollowing,
     toggleFollowUser,
   } = useXp();
 
-  const profile = username ? getUserByUsername(username) : currentUser;
+  const cachedProfile = username ? getUserByUsername(username) : currentUser;
+  const [resolvedProfile, setResolvedProfile] = useState<UserProfile | null>(null);
+  const [resolvingProfile, setResolvingProfile] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!username || cachedProfile) {
+      setResolvedProfile(null);
+      setResolvingProfile(false);
+      return;
+    }
+    setResolvingProfile(true);
+    resolveProfileByUsername(username)
+      .then((found) => {
+        if (!cancelled) {
+          setResolvedProfile(found);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setResolvingProfile(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [username, cachedProfile, resolveProfileByUsername]);
+
+  const profile = cachedProfile ?? (username ? resolvedProfile : null);
+  const profileId = profile?.id ?? null;
   const isOwner = Boolean(profile && currentUser && profile.id === currentUser.id);
   const profileXp = isOwner
     ? ownXpProfile
@@ -56,30 +89,55 @@ export function ProfilePage() {
       : null;
 
   const canFollow = Boolean(profile && !isOwner && !profile.id.startsWith('usr_'));
-  const [isFollowing, setIsFollowing] = useState(false);
+  const [confirmedFollowing, setConfirmedFollowing] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
+  const [followError, setFollowError] = useState<string | null>(null);
+
+  // Live-watch visited cloud user's xpProfile so followersCount & followingCount stay real-time
+  useEffect(() => {
+    if (!profileId || isOwner || profileId.startsWith('usr_')) return;
+    return watchXpProfile(profileId);
+  }, [profileId, isOwner, watchXpProfile]);
+
+  const isInFollowingList = Boolean(profileId && followingUids.includes(profileId));
 
   useEffect(() => {
     let cancelled = false;
-    if (!canFollow || !profile) {
-      setIsFollowing(false);
+    setFollowError(null);
+    if (!canFollow || !profileId || !firebaseUser) {
+      setConfirmedFollowing(false);
       return;
     }
-    checkIsFollowing(profile.id).then((val) => {
-      if (!cancelled) setIsFollowing(val);
+    if (isInFollowingList) {
+      setConfirmedFollowing(true);
+      return;
+    }
+    // If the user follows fewer than 100 accounts, followingUids is authoritative and real-time
+    if (followingUids.length < 100) {
+      setConfirmedFollowing(false);
+      return;
+    }
+    checkIsFollowing(profileId).then((val) => {
+      if (!cancelled) setConfirmedFollowing(val);
     });
     return () => {
       cancelled = true;
     };
-  }, [canFollow, profile, checkIsFollowing]);
+  }, [canFollow, profileId, firebaseUser, isInFollowingList, followingUids.length, checkIsFollowing]);
+
+  const isFollowing = Boolean(firebaseUser && (isInFollowingList || confirmedFollowing));
 
   const handleToggleFollow = async () => {
     if (!profile || followBusy) return;
+    const desiredFollowing = !isFollowing;
     setFollowBusy(true);
+    setFollowError(null);
     try {
-      const res = await toggleFollowUser(profile);
+      const res = await toggleFollowUser(profile, desiredFollowing);
       if (res.ok) {
-        setIsFollowing(res.following);
+        setConfirmedFollowing(res.following);
+      } else if (res.error && res.error !== 'Sign in required.') {
+        setFollowError(res.error);
       }
     } finally {
       setFollowBusy(false);
@@ -157,7 +215,7 @@ export function ProfilePage() {
               CLAIM YOUR HANDLE.
             </h1>
             <p className="mt-4 text-base sm:text-lg text-[#080808]/80 dark:text-[#F8F7EF]/80">
-              Sign in with Google to publish new slang, raise or drag words, and track your
+              Sign in with Google to publish new slang, raise words, and track your
               contributions under your own @username.
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-4">
@@ -180,8 +238,8 @@ export function ProfilePage() {
     );
   }
 
-  // Loading auth/profile state on /profile
-  if (!username && (!authReady || (firebaseUser && !currentUser))) {
+  // Loading auth/profile state on /profile or resolving a cloud profile by handle
+  if ((!username && (!authReady || (firebaseUser && !currentUser))) || (username && !profile && resolvingProfile)) {
     return (
       <div className="min-h-[70vh] bg-[#F8F7EF] dark:bg-[#101010] flex items-center justify-center">
         <div className="px-4 py-16 text-center">
@@ -286,6 +344,7 @@ export function ProfilePage() {
         canFollow={canFollow}
         isFollowing={isFollowing}
         followBusy={followBusy}
+        followError={followError}
         onToggleFollow={() => void handleToggleFollow()}
         onEditClick={openEditModal}
         onSignOutClick={isOwner ? () => void signOutUser() : undefined}
@@ -370,7 +429,7 @@ export function ProfilePage() {
                     </h2>
                     <p className="mt-2 text-sm sm:text-base text-[#080808]/75 dark:text-[#F8F7EF]/75">
                       {isOwner
-                        ? 'Drop your first expression and see whether the community raises or drags it.'
+                        ? 'Drop your first expression and see the community raise it.'
                         : `@${profile.username} hasn’t published any words yet.`}
                     </p>
                     {isOwner && (
@@ -395,49 +454,59 @@ export function ProfilePage() {
                             showImage={Boolean(entry.imageUrl)}
                             className="flex-1"
                           />
-                          {canDelete && (
-                            <div className="flex items-center justify-end gap-2">
-                              {confirming ? (
-                                <>
-                                  <span className="text-xs font-semibold text-[#080808]/75 dark:text-[#F8F7EF]/75">
-                                    Delete “{entry.term}”?
-                                  </span>
+                          <div className="flex items-center justify-between gap-2">
+                            <Link
+                              to={`/studio/${entry.slug}`}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-[#080808]/75 hover:text-[#080808] dark:text-[#F1F56A]/85 dark:hover:text-[#F1F56A] transition-colors"
+                            >
+                              <Sparkles className="h-3.5 w-3.5" />
+                              Make card
+                            </Link>
+
+                            {canDelete && (
+                              <div className="flex items-center justify-end gap-2">
+                                {confirming ? (
+                                  <>
+                                    <span className="text-xs font-semibold text-[#080808]/75 dark:text-[#F8F7EF]/75">
+                                      Delete “{entry.term}”?
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={deletingId === entry.id}
+                                      onClick={async () => {
+                                        setDeletingId(entry.id);
+                                        try {
+                                          await deleteSlangEntry(entry.id);
+                                        } finally {
+                                          setDeletingId(null);
+                                          setConfirmDeleteId(null);
+                                        }
+                                      }}
+                                      className="px-2.5 py-1 text-xs font-bold bg-[#E95B9C] text-[#080808] border border-[#080808] hover:bg-[#080808] hover:text-[#FFFFFF] cursor-pointer disabled:opacity-50"
+                                    >
+                                      {deletingId === entry.id ? 'Deleting...' : 'Confirm'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteId(null)}
+                                      className="px-2 py-1 text-xs font-semibold text-[#080808] dark:text-[#F8F7EF] hover:underline cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                ) : (
                                   <button
                                     type="button"
-                                    disabled={deletingId === entry.id}
-                                    onClick={async () => {
-                                      setDeletingId(entry.id);
-                                      try {
-                                        await deleteSlangEntry(entry.id);
-                                      } finally {
-                                        setDeletingId(null);
-                                        setConfirmDeleteId(null);
-                                      }
-                                    }}
-                                    className="px-2.5 py-1 text-xs font-bold bg-[#E95B9C] text-[#080808] border border-[#080808] hover:bg-[#080808] hover:text-[#FFFFFF] cursor-pointer disabled:opacity-50"
+                                    onClick={() => setConfirmDeleteId(entry.id)}
+                                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#080808]/65 hover:text-[#C2185B] dark:text-[#F8F7EF]/65 dark:hover:text-[#E95B9C] transition-colors cursor-pointer"
                                   >
-                                    {deletingId === entry.id ? 'Deleting...' : 'Confirm'}
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    Delete word
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteId(null)}
-                                    className="px-2 py-1 text-xs font-semibold text-[#080808] dark:text-[#F8F7EF] hover:underline cursor-pointer"
-                                  >
-                                    Cancel
-                                  </button>
-                                </>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(entry.id)}
-                                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#080808]/65 hover:text-[#C2185B] dark:text-[#F8F7EF]/65 dark:hover:text-[#E95B9C] transition-colors cursor-pointer"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                  Delete word
-                                </button>
-                              )}
-                            </div>
-                          )}
+                                )}
+                              </div>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
@@ -541,7 +610,7 @@ export function ProfilePage() {
                 {!isOwner ? (
                   <div className="border-2 border-[#080808] dark:border-[#F8F7EF]/25 bg-[#FFFFFF] dark:bg-[#1C1C1C] p-10 text-center">
                     <p className="text-sm sm:text-base text-[#080808]/75 dark:text-[#F8F7EF]/75">
-                      Individual raise &amp; drag history is only visible to the account owner.
+                      Individual raise history is only visible to the account owner.
                     </p>
                   </div>
                 ) : raisedSlang.length === 0 ? (
@@ -653,7 +722,7 @@ export function ProfilePage() {
                   <div className="border border-[#080808]/25 dark:border-[#F8F7EF]/20 bg-[#FFFFFF] dark:bg-[#1C1C1C] px-6 py-4 text-xs sm:text-sm text-[#080808]/75 dark:text-[#F8F7EF]/75 flex flex-wrap items-center justify-between gap-3">
                     <span>
                       Signed in with Google as <strong>@{profile.username}</strong> — your words,
-                      raises, drags, and profile edits sync automatically.
+                      raises, and profile edits sync automatically.
                     </span>
                     <Link
                       to="/profile/maya.wav"

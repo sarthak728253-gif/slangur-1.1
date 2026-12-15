@@ -52,6 +52,8 @@ export interface XpProfile {
   lastLoginRewardDate: string;
   followersCount: number;
   lifetimeUniqueFollowers: number;
+  followingCount: number;
+  countsReconciled?: boolean;
   lastCelebratedLevel: number;
   createdAt: string;
   updatedAt: string;

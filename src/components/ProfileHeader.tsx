@@ -13,6 +13,7 @@ interface ProfileHeaderProps {
   canFollow?: boolean;
   isFollowing?: boolean;
   followBusy?: boolean;
+  followError?: string | null;
   onToggleFollow?: () => void;
   onEditClick?: () => void;
   onSignOutClick?: () => void;
@@ -26,6 +27,7 @@ export function ProfileHeader({
   canFollow = false,
   isFollowing = false,
   followBusy = false,
+  followError = null,
   onToggleFollow,
   onEditClick,
   onSignOutClick,
@@ -94,46 +96,57 @@ export function ProfileHeader({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {isOwner && onEditClick && (
-              <Button variant="primary" size="md" onClick={onEditClick}>
-                <Pencil className="h-4 w-4" />
-                Edit profile
-              </Button>
-            )}
-            {isOwner && onSignOutClick && (
-              <Button variant="secondary" size="md" onClick={onSignOutClick}>
-                <LogOut className="h-4 w-4" />
-                Sign out
-              </Button>
-            )}
-            {!isOwner && canFollow && onToggleFollow && (
-              <Button
-                type="button"
-                variant={isFollowing ? 'secondary' : 'primary'}
-                size="md"
-                disabled={followBusy}
-                onClick={onToggleFollow}
+          <div className="flex flex-col items-start lg:items-end gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {isOwner && onEditClick && (
+                <Button variant="primary" size="md" onClick={onEditClick}>
+                  <Pencil className="h-4 w-4" />
+                  Edit profile
+                </Button>
+              )}
+              {isOwner && onSignOutClick && (
+                <Button variant="secondary" size="md" onClick={onSignOutClick}>
+                  <LogOut className="h-4 w-4" />
+                  Sign out
+                </Button>
+              )}
+              {!isOwner && canFollow && onToggleFollow && (
+                <Button
+                  type="button"
+                  data-testid="follow-toggle-btn"
+                  variant={isFollowing ? 'secondary' : 'primary'}
+                  size="md"
+                  disabled={followBusy}
+                  onClick={onToggleFollow}
+                >
+                  {isFollowing ? (
+                    <>
+                      <UserCheck className="h-4 w-4" />
+                      {followBusy ? 'Updating...' : 'Following'}
+                    </>
+                  ) : (
+                    <>
+                      <UserPlus className="h-4 w-4" />
+                      {followBusy ? 'Updating...' : 'Follow'}
+                    </>
+                  )}
+                </Button>
+              )}
+            </div>
+            {followError && (
+              <p
+                role="alert"
+                className="text-xs font-semibold text-[#C2185B] dark:text-[#E95B9C]"
               >
-                {isFollowing ? (
-                  <>
-                    <UserCheck className="h-4 w-4" />
-                    {followBusy ? 'Updating...' : 'Following'}
-                  </>
-                ) : (
-                  <>
-                    <UserPlus className="h-4 w-4" />
-                    {followBusy ? 'Updating...' : 'Follow'}
-                  </>
-                )}
-              </Button>
+                {followError}
+              </p>
             )}
           </div>
         </div>
 
         {/* Statistics strip */}
-        <dl className="mt-10 grid grid-cols-2 lg:grid-cols-4 border-2 border-[#080808] dark:border-[#F8F7EF]/25 bg-[#FFFFFF] dark:bg-[#252525] divide-y-2 lg:divide-y-0 lg:divide-x-2 divide-[#080808] dark:divide-[#F8F7EF]/20">
-          <div className="px-5 py-4 sm:px-6 sm:py-5">
+        <dl className="mt-10 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-[2px] border-2 border-[#080808] dark:border-[#F8F7EF]/25 bg-[#080808] dark:bg-[#F8F7EF]/20">
+          <div className="bg-[#FFFFFF] dark:bg-[#252525] px-4 py-4 sm:px-5 sm:py-5">
             <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
               Lifetime XP
             </dt>
@@ -144,7 +157,7 @@ export function ProfileHeader({
               {(xpProfile?.xp ?? 0).toLocaleString()}
             </dd>
           </div>
-          <div className="px-5 py-4 sm:px-6 sm:py-5">
+          <div className="bg-[#FFFFFF] dark:bg-[#252525] px-4 py-4 sm:px-5 sm:py-5">
             <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
               Followers
             </dt>
@@ -155,7 +168,18 @@ export function ProfileHeader({
               {(xpProfile?.followersCount ?? 0).toLocaleString()}
             </dd>
           </div>
-          <div className="px-5 py-4 sm:px-6 sm:py-5">
+          <div className="bg-[#FFFFFF] dark:bg-[#252525] px-4 py-4 sm:px-5 sm:py-5">
+            <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
+              Following
+            </dt>
+            <dd
+              className="mt-1.5 font-display text-2xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F8F7EF]"
+              data-testid="stat-following"
+            >
+              {(xpProfile?.followingCount ?? 0).toLocaleString()}
+            </dd>
+          </div>
+          <div className="bg-[#FFFFFF] dark:bg-[#252525] px-4 py-4 sm:px-5 sm:py-5">
             <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
               Slang published
             </dt>
@@ -166,7 +190,7 @@ export function ProfileHeader({
               {stats.publishedCount.toLocaleString()}
             </dd>
           </div>
-          <div className="px-5 py-4 sm:px-6 sm:py-5">
+          <div className="col-span-2 sm:col-span-2 lg:col-span-1 bg-[#FFFFFF] dark:bg-[#252525] px-4 py-4 sm:px-5 sm:py-5">
             <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
               Total raises received
             </dt>

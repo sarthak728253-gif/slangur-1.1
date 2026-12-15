@@ -388,19 +388,45 @@ export function HomePage() {
                 </div>
 
                 {ownXpProfile && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-bold text-[#080808] dark:text-[#F8F7EF]">
-                      @{currentUser.username}
-                    </span>
-                    <RoleBadge
-                      level={ownXpProfile.level}
-                      title={ownXpProfile.activeRoleTitle}
-                      isCustom={Boolean(
-                        ownXpProfile.customRoleTitle && ownXpProfile.customRoleUnlocked
-                      )}
-                      size="sm"
-                    />
-                  </div>
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold text-[#080808] dark:text-[#F8F7EF]">
+                        @{currentUser.username}
+                      </span>
+                      <RoleBadge
+                        level={ownXpProfile.level}
+                        title={ownXpProfile.activeRoleTitle}
+                        isCustom={Boolean(
+                          ownXpProfile.customRoleTitle && ownXpProfile.customRoleUnlocked
+                        )}
+                        size="sm"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#080808]/12 dark:border-[#F8F7EF]/12">
+                      <div>
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-[#080808]/55 dark:text-[#F8F7EF]/55">
+                          Followers
+                        </span>
+                        <span
+                          data-testid="home-card-followers"
+                          className="font-mono text-sm font-bold tabular-nums text-[#080808] dark:text-[#F8F7EF]"
+                        >
+                          {(ownXpProfile.followersCount ?? 0).toLocaleString()}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-[#080808]/55 dark:text-[#F8F7EF]/55">
+                          Following
+                        </span>
+                        <span
+                          data-testid="home-card-following"
+                          className="font-mono text-sm font-bold tabular-nums text-[#080808] dark:text-[#F8F7EF]"
+                        >
+                          {(ownXpProfile.followingCount ?? 0).toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+                  </>
                 )}
 
                 <p className="text-xs text-[#080808]/75 dark:text-[#F8F7EF]/75">

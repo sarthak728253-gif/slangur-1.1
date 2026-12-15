@@ -19,7 +19,7 @@ export const SLANG_CATEGORIES: SlangCategory[] = [
 
 export type SortOption = 'trending' | 'newest' | 'most-voted';
 
-export type VoteDirection = 'up' | 'down';
+export type VoteDirection = 'up';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 

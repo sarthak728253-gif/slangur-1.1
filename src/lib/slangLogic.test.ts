@@ -57,18 +57,15 @@ test('slugifyTerm and createUniqueSlug handle punctuation and collisions', () =>
   assert.equal(createUniqueSlug('Delulu', ['delulu', 'delulu-2']), 'delulu-3');
 });
 
-test('applyVoteTransition enforces one active vote per user with toggle and switch', () => {
-  const up = applyVoteTransition(undefined, 'up', 100);
-  assert.deepEqual(up, { nextVote: 'up', nextScore: 101 });
+test('applyVoteTransition toggles raise on/off and upgrades legacy down votes cleanly', () => {
+  const raised = applyVoteTransition(undefined, 100);
+  assert.deepEqual(raised, { nextVote: 'up', nextScore: 101 });
 
-  const toggledOff = applyVoteTransition('up', 'up', 101);
+  const toggledOff = applyVoteTransition('up', 101);
   assert.deepEqual(toggledOff, { nextVote: undefined, nextScore: 100 });
 
-  const switchedDown = applyVoteTransition('up', 'down', 101);
-  assert.deepEqual(switchedDown, { nextVote: 'down', nextScore: 99 });
-
-  const switchedUp = applyVoteTransition('down', 'up', 99);
-  assert.deepEqual(switchedUp, { nextVote: 'up', nextScore: 101 });
+  const upgradedLegacy = applyVoteTransition('down', 99);
+  assert.deepEqual(upgradedLegacy, { nextVote: 'up', nextScore: 101 });
 });
 
 test('validateSlangSubmission enforces required fields, limits, duplicate check, and moderation', () => {
@@ -144,8 +141,8 @@ test('filterAndSortSlang filters by query and category and sorts correctly', () 
   );
 });
 
-test('computeProfileStats aggregates published terms, votes received, and contributions', () => {
-  const stats = computeProfileStats('kai.zip', sampleEntries, { '1': 'up', '3': 'down' });
+test('computeProfileStats aggregates published terms, raises received, and contributions', () => {
+  const stats = computeProfileStats('kai.zip', sampleEntries, { '1': 'up', '3': 'up' });
   assert.equal(stats.publishedCount, 1);
   assert.equal(stats.totalVotesReceived, 615);
   assert.equal(stats.contributionsCount, 3);

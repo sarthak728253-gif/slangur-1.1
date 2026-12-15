@@ -211,7 +211,7 @@
     },
     "VoteRecord": {
       "title": "VoteRecord",
-      "description": "Single active Raise (up) or Drag (down) vote cast by a user on a slang entry.",
+      "description": "Single active Raise (up) vote cast by a user on a slang entry.",
       "type": "object",
       "properties": {
         "uid": {
@@ -228,7 +228,7 @@
         },
         "direction": {
           "type": "string",
-          "enum": ["up", "down"]
+          "enum": ["up"]
         },
         "updatedAt": {
           "type": "string",
@@ -309,6 +309,20 @@
         "lastLoginRewardDate": { "type": "string", "maxLength": 10 },
         "followersCount": { "type": "integer", "minimum": 0 },
         "lifetimeUniqueFollowers": { "type": "integer", "minimum": 0 },
+        "followingCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Active count of community profiles followed by this user."
+        },
+        "lastFollowTargetUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Referenced target or witness UID for atomic follow/unfollow or one-time count reconciliation."
+        },
+        "countsReconciled": {
+          "type": "boolean",
+          "description": "Indicates legacy follower/following counts have been reconciled against active subcollection edges."
+        },
         "lastCelebratedLevel": { "type": "integer", "minimum": 1, "maximum": 7 },
         "lastEventId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -487,11 +501,11 @@
     },
     "/profiles/{userId}/votes/{slangId}": {
       "schema": { "$ref": "#/entities/VoteRecord" },
-      "description": "Owner-scoped active Raise/Drag votes synchronized atomically with /slang/{slangId}."
+      "description": "Owner-scoped active Raise votes synchronized atomically with /slang/{slangId}."
     },
     "/profiles/{userId}/editorialVotes/{slangId}": {
       "schema": { "$ref": "#/entities/VoteRecord" },
-      "description": "Owner-scoped Raise/Drag votes cast on bundled inaugural issue slang entries."
+      "description": "Owner-scoped Raise votes cast on bundled inaugural issue slang entries."
     },
     "/profiles/{userId}/followers/{followerUid}": {
       "schema": { "$ref": "#/entities/FollowerRecord" },
@@ -519,7 +533,7 @@
     },
     "/slang/{slangId}": {
       "schema": { "$ref": "#/entities/SlangEntry" },
-      "description": "Publicly readable community slang entries with atomic Raise/Drag score and uniqueRaisesCount updates."
+      "description": "Publicly readable community slang entries with atomic Raise score and uniqueRaisesCount updates."
     },
     "/slang/{slangId}/uniqueRaisers/{raiserUid}": {
       "schema": { "$ref": "#/entities/UniqueRaiserRecord" },

@@ -124,6 +124,7 @@ test('weekly and monthly XP counters reset on new IST periods without affecting 
     lastLoginRewardDate: '2026-08-24',
     followersCount: 12,
     lifetimeUniqueFollowers: 12,
+    followingCount: 4,
     lastCelebratedLevel: 4,
     createdAt: '2026-08-01T00:00:00.000Z',
     updatedAt: '2026-08-24T00:00:00.000Z',

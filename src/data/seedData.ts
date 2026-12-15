@@ -260,7 +260,7 @@ export const SEED_SLANG_ENTRIES: SlangEntry[] = [
   },
 ];
 
-export const INITIAL_USER_VOTES: Record<string, 'up' | 'down'> = {
+export const INITIAL_USER_VOTES: Record<string, 'up'> = {
   slg_delulu: 'up',
   slg_lore: 'up',
   slg_ate: 'up',

@@ -9,6 +9,7 @@ import {
   ImagePlus,
   Link2,
   Share2,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -295,7 +296,7 @@ export function SlangDetailPage() {
             <HandUnderline color="#E95B9C" />
           </div>
 
-          {/* Prominent Raise / Drag Bar + Utility Actions */}
+          {/* Prominent Raise Bar + Utility Actions */}
           <div className="mt-9 flex flex-wrap items-center justify-between gap-4">
             <VoteControls
               slangId={entry.id}
@@ -305,6 +306,15 @@ export function SlangDetailPage() {
             />
 
             <div className="flex flex-wrap items-center gap-2.5">
+              <LinkButton
+                to={`/studio/${entry.slug}`}
+                variant="primary"
+                size="md"
+                data-testid="detail-create-card-btn"
+              >
+                <Sparkles className="h-4 w-4" />
+                Create Card
+              </LinkButton>
               <Button
                 type="button"
                 variant="secondary"
@@ -584,6 +594,15 @@ export function SlangDetailPage() {
                     </Button>
                   )
                 )}
+                <LinkButton
+                  to={`/studio/${entry.slug}`}
+                  variant="secondary"
+                  size="sm"
+                  className="w-full"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  Design Share Card
+                </LinkButton>
                 <LinkButton to="/submit" variant="primary" size="sm" className="w-full">
                   Submit a new word +
                 </LinkButton>

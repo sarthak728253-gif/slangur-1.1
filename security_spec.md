@@ -19,3 +19,10 @@
    - Blocked in both UI, Express (`POST /api/roles/validate-title` with verified Firebase ID token), and Firestore Rules before `level >= 4 && xp >= 800`.
    - Max 20 chars, safe charset, profanity filter, and anti-impersonation blocklist (`admin`, `moderator`, `mod`, `staff`, `official`, `slangur`, `founder`, `owner`, `system`, `support`, `verified`, `developer`).
 6. **Bounded Public Queries**: All public list queries (`/slang`, `/xpProfiles`, `/comments`) enforce `request.query.limit <= 100`.
+7. **Atomic Follower & Following Count Synchronization**:
+   - Every follow/unfollow write must atomically keep `/profiles/{targetUid}/followers/{actorUid}`, `/profiles/{actorUid}/following/{targetUid}`, `/xpProfiles/{targetUid}.followersCount`, and `/xpProfiles/{actorUid}.followingCount` in sync via `existsAfter` verification.
+   - Non-owners cannot arbitrarily alter another user's `followersCount` outside a verified +/-1 follow/unfollow edge transition; owners cannot arbitrarily alter `followingCount` outside a verified +/-1 edge transition or one-time witness-verified legacy reconciliation (`countsReconciled: false -> true`).
+8. **Raise-Only Voting**:
+   - New vote documents (`/profiles/{uid}/votes/{slangId}` and `/editorialVotes/{slangId}`) strictly require `direction == 'up'`; drag (`down`) votes are rejected at the security-rules layer.
+   - Pre-existing legacy `down` votes may only upgrade directly to `up` (`delta == +2`), and active raises toggle off (`delta == -1`) via atomic delete.
+

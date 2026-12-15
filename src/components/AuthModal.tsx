@@ -69,7 +69,7 @@ export function AuthModal() {
         open={true}
         onClose={() => {}}
         title="CLAIM YOUR HANDLE."
-        subtitle="Pick a unique @username to publish slang, raise or drag words, and join Slangur."
+        subtitle="Pick a unique @username to publish slang, raise words, and join Slangur."
       >
         <form onSubmit={handleCompleteOnboarding} className="space-y-5">
           <FormField
@@ -177,7 +177,7 @@ export function AuthModal() {
       title="JOIN SLANGUR."
       subtitle={
         authModalReason ||
-        'Sign in with Google to publish new words, raise or drag entries, and customize your handle.'
+        'Sign in with Google to publish new words, raise entries, and customize your handle.'
       }
       maxWidthClass="max-w-md"
     >
@@ -187,7 +187,7 @@ export function AuthModal() {
             One click to participate
           </p>
           <p>
-            Your words, raises, drags, and profile sync live across devices. You choose your own
+            Your words, raises, and profile sync live across devices. You choose your own
             public or private @username after signing in.
           </p>
         </div>

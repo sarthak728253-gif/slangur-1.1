@@ -85,7 +85,7 @@ export function validateSlangSubmission(
   if (!errors.term && trimmedTerm) {
     const dup = findDuplicateTerm(trimmedTerm, existingEntries);
     if (dup) {
-      errors.term = `"${dup.term}" is already on Slangur. Raise or drag the existing entry or pitch a fresh phrase.`;
+      errors.term = `"${dup.term}" is already on Slangur. Raise the existing entry or pitch a fresh phrase.`;
       duplicateSlug = dup.slug;
     }
   }
@@ -118,24 +118,20 @@ export function validateSlangSubmission(
 }
 
 export function applyVoteTransition(
-  currentVote: VoteDirection | undefined,
-  action: VoteDirection,
+  currentVote: VoteDirection | 'down' | undefined,
   currentScore: number
 ): { nextVote: VoteDirection | undefined; nextScore: number } {
-  if (currentVote === action) {
-    // Toggle off active vote
-    const delta = action === 'up' ? -1 : 1;
-    return { nextVote: undefined, nextScore: currentScore + delta };
+  if (currentVote === 'up') {
+    // Toggle off active raise
+    return { nextVote: undefined, nextScore: currentScore - 1 };
   }
 
-  if (!currentVote) {
-    const delta = action === 'up' ? 1 : -1;
-    return { nextVote: action, nextScore: currentScore + delta };
+  if (currentVote === 'down') {
+    // Cleanly upgrade any legacy pre-removal down vote directly to a raise (+2 net)
+    return { nextVote: 'up', nextScore: currentScore + 2 };
   }
 
-  // Switching direction (up -> down = -2, down -> up = +2)
-  const delta = action === 'up' ? 2 : -2;
-  return { nextVote: action, nextScore: currentScore + delta };
+  return { nextVote: 'up', nextScore: currentScore + 1 };
 }
 
 export function computeTrendingWeight(entry: SlangEntry, nowMs = Date.now()): number {

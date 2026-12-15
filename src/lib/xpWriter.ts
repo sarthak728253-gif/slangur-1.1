@@ -72,6 +72,9 @@ export function parseXpProfileDoc(id: string, d: Record<string, unknown>): XpPro
       typeof d.lifetimeUniqueFollowers === 'number'
         ? Math.max(0, Math.floor(d.lifetimeUniqueFollowers))
         : 0,
+    followingCount:
+      typeof d.followingCount === 'number' ? Math.max(0, Math.floor(d.followingCount)) : 0,
+    countsReconciled: d.countsReconciled === true,
     lastCelebratedLevel:
       typeof d.lastCelebratedLevel === 'number'
         ? Math.max(1, Math.min(level, Math.floor(d.lastCelebratedLevel)))
@@ -105,10 +108,27 @@ export function buildInitialXpProfilePayload(
     lastLoginRewardDate: '',
     followersCount: 0,
     lifetimeUniqueFollowers: 0,
+    followingCount: 0,
+    lastFollowTargetUid: '',
+    countsReconciled: true,
     lastCelebratedLevel: 1,
     lastEventId: '',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
+  };
+}
+
+export function buildLegacyFollowedXpProfilePayload(
+  uid: string,
+  username: string,
+  avatarUrl: string,
+  now: Date = getSyncedNow()
+) {
+  return {
+    ...buildInitialXpProfilePayload(uid, username, avatarUrl, now),
+    followersCount: 1,
+    lifetimeUniqueFollowers: 1,
+    countsReconciled: false,
   };
 }
 

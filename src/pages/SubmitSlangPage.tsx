@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowRight, CheckCircle2, ImagePlus, Link2, LogIn, Trash2, Upload } from 'lucide-react';
+import { ArrowRight, CheckCircle2, ImagePlus, Link2, LogIn, Sparkles, Trash2, Upload } from 'lucide-react';
 import { Button, LinkButton } from '../components/Button';
 import { editorialInputClass, FormField } from '../components/FormField';
 import { HandUnderline } from '../components/Stickers';
@@ -187,7 +187,7 @@ export function SubmitSlangPage() {
               </span>{' '}
               is now live in <span className="font-semibold">{publishedEntry.category}</span> under{' '}
               <span className="font-semibold">@{publishedEntry.creatorUsername}</span>. Let the
-              community raise or drag it.
+              community raise it.
             </p>
 
             {publishedEntry.imageUrl && (
@@ -201,12 +201,17 @@ export function SubmitSlangPage() {
             )}
 
             <div className="mt-8 flex flex-wrap items-center gap-4">
-              <LinkButton to={`/slang/${publishedEntry.slug}`} variant="primary" size="lg">
-                VIEW YOUR SLANG
+              <LinkButton to={`/studio/${publishedEntry.slug}`} variant="primary" size="lg">
+                <Sparkles className="h-4 w-4" />
+                DESIGN SHARE CARD
+              </LinkButton>
+
+              <LinkButton to={`/slang/${publishedEntry.slug}`} variant="secondary" size="lg">
+                View your slang
                 <ArrowRight className="h-4 w-4" />
               </LinkButton>
 
-              <Button type="button" variant="secondary" size="lg" onClick={handleResetForAnother}>
+              <Button type="button" variant="outline" size="lg" onClick={handleResetForAnother}>
                 Submit another word
               </Button>
             </div>
@@ -549,7 +554,7 @@ export function SubmitSlangPage() {
 
             <div className="pt-3 flex flex-wrap items-center justify-between gap-4 border-t border-[#080808]/15 dark:border-[#F8F7EF]/15">
               <p className="text-xs text-[#080808]/60 dark:text-[#F8F7EF]/60">
-                Publishes live to Slangur. Community raises and drags decide what trends.
+                Publishes live to Slangur. Community raises decide what trends.
               </p>
               <Button
                 type="submit"
@@ -594,7 +599,7 @@ export function SubmitSlangPage() {
               </p>
               <p className="mt-2 text-xs sm:text-sm leading-relaxed text-[#080808]/85 dark:text-[#F8F7EF]/80">
                 Words and photos you publish sync live across Slangur under your @username so
-                anyone can discover, comment, raise, drag, and share them.
+                anyone can discover, comment, raise, and share them.
               </p>
             </div>
           </aside>

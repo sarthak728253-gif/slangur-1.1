@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { LogIn, Search, ShieldAlert } from 'lucide-react';
+import { LogIn, Search, ShieldAlert, Sparkles } from 'lucide-react';
 import { useSlang } from '../context/SlangContext';
 import { NotificationBell } from './NotificationBell';
 import { ThemeSwitcher } from './ThemeSwitcher';
@@ -39,6 +39,15 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
           >
             <Search className="h-[19px] w-[19px]" strokeWidth={2.2} />
           </button>
+
+          <Link
+            to="/studio"
+            aria-label="Open Slangur Card Studio"
+            title="Card Studio"
+            className="flex h-10 w-10 items-center justify-center rounded-[2px] text-[#080808] hover:bg-[#080808]/6 dark:text-[#F8F7EF] dark:hover:text-[#F1F56A] transition-colors"
+          >
+            <Sparkles className="h-[19px] w-[19px]" strokeWidth={2.2} />
+          </Link>
 
           {firebaseUser && currentUser && <NotificationBell align="right" />}
 

@@ -243,7 +243,7 @@ export function useInfiniteFeed(activeTab: FeedTab, seenSet: ReadonlySet<string>
         return live ?? item;
       }
       const vote = currentUserVotes[item.id];
-      const delta = vote === 'up' ? 1 : vote === 'down' ? -1 : 0;
+      const delta = vote === 'up' ? 1 : 0;
       return {
         ...item,
         score: item.score + delta,

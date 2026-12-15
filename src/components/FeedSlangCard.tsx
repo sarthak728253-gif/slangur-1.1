@@ -6,6 +6,7 @@ import {
   Check,
   MessageSquare,
   Share2,
+  Sparkles,
 } from 'lucide-react';
 import { useSlang } from '../context/SlangContext';
 import { useXp } from '../context/XpContext';
@@ -283,7 +284,7 @@ export function FeedSlangCard({
           </Link>
         )}
 
-        {/* Action Bar: Raise/Drag, Comment, Share, Save */}
+        {/* Action Bar: Raise, Comment, Share, Save */}
         <footer className="mt-5 pt-3.5 border-t border-[#080808]/12 dark:border-[#F8F7EF]/12 flex flex-wrap items-center justify-between gap-2">
           <div onClick={(e) => e.stopPropagation()}>
             <VoteControls slangId={entry.id} term={entry.term} score={entry.score} />
@@ -325,6 +326,19 @@ export function FeedSlangCard({
                 {shareToast ?? (shareState === 'shared' ? 'Copied' : 'Share')}
               </span>
             </button>
+
+            {/* Card Studio */}
+            <Link
+              to={`/studio/${entry.slug}`}
+              onClick={(e) => e.stopPropagation()}
+              aria-label={`Design share card for ${entry.term}`}
+              data-testid={`feed-card-studio-btn-${entry.id}`}
+              title="Design Share Card"
+              className="inline-flex h-10 min-w-[44px] items-center justify-center gap-1.5 px-2.5 text-xs font-semibold border border-transparent text-[#080808] dark:text-[#F8F7EF] hover:bg-[#F1F56A] dark:hover:bg-[#252525] hover:border-[#080808] dark:hover:border-[#F1F56A] transition-colors"
+            >
+              <Sparkles className="h-4 w-4" strokeWidth={2.2} />
+              <span className="hidden sm:inline whitespace-nowrap">Card</span>
+            </Link>
 
             {/* Save */}
             <button

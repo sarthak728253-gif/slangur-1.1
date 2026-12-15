@@ -6,6 +6,7 @@ import {
   PlusSquare,
   Search,
   ShieldAlert,
+  Sparkles,
   Trophy,
   User,
 } from 'lucide-react';
@@ -116,6 +117,21 @@ export function DesktopSidebar({ onOpenSearch }: DesktopSidebarProps) {
             <Search className="h-[19px] w-[19px] shrink-0" strokeWidth={2.2} />
             <span>Search</span>
           </button>
+
+          <NavLink
+            to="/studio"
+            data-testid="sidebar-card-studio-link"
+            className={({ isActive }) =>
+              `flex items-center gap-3 px-3.5 py-2.5 text-sm font-semibold rounded-[2px] transition-colors ${
+                isActive
+                  ? 'bg-[#080808] text-[#F1F56A] dark:bg-[#F1F56A] dark:text-[#080808] font-bold'
+                  : 'text-[#080808] hover:bg-[#080808]/6 dark:text-[#F8F7EF] dark:hover:bg-[#F8F7EF]/10'
+              }`
+            }
+          >
+            <Sparkles className="h-[19px] w-[19px] shrink-0" strokeWidth={2.2} />
+            <span>Card Studio</span>
+          </NavLink>
 
           {firebaseUser && currentUser && <NotificationBell align="left" showLabel />}
 
