@@ -9,8 +9,10 @@ import { filterAndSortSlang } from '../lib/slangLogic';
 import { SLANG_CATEGORIES, SlangCategory, SortOption } from '../types/slang';
 
 export function ExplorePage() {
-  const { entries } = useSlang();
+  const { entries, watchSlangArchive } = useSlang();
   const [searchParams, setSearchParams] = useSearchParams();
+
+  useEffect(() => watchSlangArchive(), [watchSlangArchive]);
 
   const initialQuery = searchParams.get('q') ?? '';
   const initialCategoryParam = searchParams.get('category');

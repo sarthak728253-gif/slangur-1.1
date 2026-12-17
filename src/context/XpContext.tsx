@@ -27,20 +27,23 @@ import { db } from '../lib/firebase';
 import { computeFollowTransition, computeReconciledCounts } from '../lib/followLogic';
 import {
   CUSTOM_ROLE_UNLOCK_LEVEL,
-  FOLLOWER_MILESTONES,
+  evaluateLevelUpCelebration,
+  getCrossedFollowerMilestone,
   getDailyChallengesForDate,
+  getEligibleFollowerMilestones,
   getIstDateKey,
   getIstMonthKey,
   getIstWeekKey,
   getLeaderboardScoreForPeriod,
-  getNextEligibleFollowerMilestone,
-  getRoleConfigForLevel,
+  isSelfClaimRelevantEventId,
   makeCreatorShareEventId,
   makeDailyChallengeEventId,
   makeDailyLoginEventId,
   makeFollowerMilestoneEventId,
   makeShareEventId,
+  persistClaimedEventIdsWithQuotaFallback,
   resolveActiveRoleTitle,
+  SelfClaimScanDiagnostics,
   validateCustomRoleTitle,
   XP_REWARDS,
 } from '../lib/xpLogic';
@@ -48,6 +51,7 @@ import { getSyncedNow, syncServerTime } from '../lib/serverTime';
 import {
   buildLegacyFollowedXpProfilePayload,
   ensureXpProfileExists,
+  fetchFreshXpProfile,
   parseXpProfileDoc,
   stageXpAwardOnBatch,
 } from '../lib/xpWriter';
@@ -67,6 +71,7 @@ import { useSlang } from './SlangContext';
 
 interface XpContextValue {
   ownXpProfile: XpProfile | null;
+  topCreators: XpProfile[];
   xpProfilesByUid: Record<string, XpProfile>;
   xpTransactions: XpTransaction[];
   notifications: UserNotification[];
@@ -74,11 +79,14 @@ interface XpContextValue {
   dailyChallenges: DailyChallengeStatus[];
   challengesLoading: boolean;
   activeCelebration: LevelUpCelebration | null;
+  selfClaimDiagnostics: SelfClaimScanDiagnostics | null;
   istDateKey: string;
   istWeekKey: string;
   istMonthKey: string;
   getXpProfileByUid: (uid: string | undefined) => XpProfile | null;
   getXpProfileByUsername: (username: string | undefined) => XpProfile | null;
+  loadTopCreators: (maxCount?: number) => Promise<void>;
+  ensureXpProfilesLoaded: (uids: string[]) => Promise<void>;
   watchXpProfile: (targetUid: string) => () => void;
   dismissCelebration: () => Promise<void>;
   recordSlangShare: (entry: SlangEntry) => Promise<{
@@ -114,25 +122,79 @@ function toIso(value: unknown): string {
   return new Date().toISOString();
 }
 
+const CLAIMED_XP_EVENTS_STORAGE_PREFIX = 'slangur_xp_claimed_events_v1_';
+
+function readLocalClaimedEventIds(uid: string): Set<string> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return new Set();
+    const raw = window.localStorage.getItem(`${CLAIMED_XP_EVENTS_STORAGE_PREFIX}${uid}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(
+      parsed.filter(
+        (item): item is string =>
+          typeof item === 'string' && item.length > 0 && isSelfClaimRelevantEventId(item)
+      )
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+function writeLocalClaimedEventIds(uid: string, ids: ReadonlySet<string>): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    persistClaimedEventIdsWithQuotaFallback(
+      window.localStorage,
+      `${CLAIMED_XP_EVENTS_STORAGE_PREFIX}${uid}`,
+      ids
+    );
+  } catch {
+    // Non-fatal: storage quota or private browsing
+  }
+}
+
 export function XpProvider({ children }: { children: React.ReactNode }) {
-  const { authReady, firebaseUser, currentUser, cloudEntries, openAuthModal } = useSlang();
+  const { authReady, firebaseUser, currentUser, cloudEntries, patchCachedCloudEntry, openAuthModal } =
+    useSlang();
 
   const [ownXpProfile, setOwnXpProfile] = useState<XpProfile | null>(null);
-  const [publicXpProfiles, setPublicXpProfiles] = useState<XpProfile[]>([]);
+  const [ownXpProfileLoaded, setOwnXpProfileLoaded] = useState(false);
+  const [topCreators, setTopCreators] = useState<XpProfile[]>([]);
+  const [cachedXpProfiles, setCachedXpProfiles] = useState<Record<string, XpProfile>>({});
   const [watchedXpProfiles, setWatchedXpProfiles] = useState<Record<string, XpProfile>>({});
   const [xpTransactions, setXpTransactions] = useState<XpTransaction[]>([]);
   const [notifications, setNotifications] = useState<UserNotification[]>([]);
   const [dailyChallenges, setDailyChallenges] = useState<DailyChallengeStatus[]>([]);
   const [challengesLoading, setChallengesLoading] = useState(false);
   const [activeCelebration, setActiveCelebration] = useState<LevelUpCelebration | null>(null);
+  const selfClaimDiagnostics: SelfClaimScanDiagnostics | null = null;
 
   const [timeSynced, setTimeSynced] = useState(false);
 
   const initInFlightRef = useRef<string | null>(null);
   const loginClaimAttemptedRef = useRef<string | null>(null);
   const reconcileAttemptedRef = useRef<string | null>(null);
+  const knownClaimedIdsRef = useRef<Set<string>>(new Set());
+  const followerRecoveryInFlightRef = useRef<boolean>(false);
   const followInFlightRef = useRef<Set<string>>(new Set());
   const watchEntriesRef = useRef<Map<string, { count: number; unsub: () => void }>>(new Map());
+  const topCreatorsLoadedRef = useRef(false);
+  const topCreatorsPromiseRef = useRef<Promise<void> | null>(null);
+  const attemptedXpUidsRef = useRef<Set<string>>(new Set());
+  const inFlightXpUidsRef = useRef<Set<string>>(new Set());
+
+  const cloudEntriesRef = useRef(cloudEntries);
+  cloudEntriesRef.current = cloudEntries;
+  const ownXpProfileRef = useRef(ownXpProfile);
+  ownXpProfileRef.current = ownXpProfile;
+  const cachedXpProfilesRef = useRef(cachedXpProfiles);
+  cachedXpProfilesRef.current = cachedXpProfiles;
+  const watchedXpProfilesRef = useRef(watchedXpProfiles);
+  watchedXpProfilesRef.current = watchedXpProfiles;
+  const topCreatorsRef = useRef(topCreators);
+  topCreatorsRef.current = topCreators;
 
   const getNow = useCallback(() => getSyncedNow(), []);
 
@@ -153,22 +215,99 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // 1. Subscribe to public top 100 XP profiles (for role badges everywhere + all-time leaderboard)
-  useEffect(() => {
-    const q = query(collection(db, 'xpProfiles'), orderBy('xp', 'desc'), limit(100));
-    const unsub = onSnapshot(
-      q,
-      (snapshot) => {
-        const list = snapshot.docs.map((snap) =>
-          parseXpProfileDoc(snap.id, snap.data() as Record<string, unknown>)
+  // Bounded one-time top creators loader for desktop right rail (reads max 5 docs instead of 100 live)
+  const loadTopCreators = useCallback(async (maxCount = 5) => {
+    const safeLimit = Math.max(1, Math.min(20, maxCount));
+    if (topCreatorsLoadedRef.current) return;
+    if (topCreatorsPromiseRef.current) {
+      await topCreatorsPromiseRef.current;
+      return;
+    }
+
+    const promise = (async () => {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'xpProfiles'), orderBy('xp', 'desc'), limit(safeLimit))
         );
-        setPublicXpProfiles(list);
-      },
-      () => {
-        // Gracefully ignore transient offline errors
+        const list = snap.docs.map((d) =>
+          parseXpProfileDoc(d.id, d.data() as Record<string, unknown>)
+        );
+        topCreatorsLoadedRef.current = true;
+        setTopCreators(list);
+        if (list.length > 0) {
+          setCachedXpProfiles((prev) => {
+            const next = { ...prev };
+            list.forEach((p) => {
+              next[p.uid] = p;
+              attemptedXpUidsRef.current.add(p.uid);
+            });
+            return next;
+          });
+        }
+      } catch {
+        // Non-fatal: rail gracefully stays hidden or uses already-cached creators
+      } finally {
+        topCreatorsPromiseRef.current = null;
       }
-    );
-    return unsub;
+    })();
+
+    topCreatorsPromiseRef.current = promise;
+    await promise;
+  }, []);
+
+  // On-demand batched XP profile loader for visible cards/comments (avoids global 100-doc listener)
+  const ensureXpProfilesLoaded = useCallback(async (uids: string[]) => {
+    const pending: string[] = [];
+    const seen = new Set<string>();
+    const ownUid = ownXpProfileRef.current?.uid;
+
+    for (const rawUid of uids) {
+      const targetUid = rawUid?.trim();
+      if (!targetUid || targetUid.startsWith('usr_') || seen.has(targetUid)) continue;
+      seen.add(targetUid);
+      if (ownUid && targetUid === ownUid) continue;
+      if (cachedXpProfilesRef.current[targetUid] || watchedXpProfilesRef.current[targetUid]) {
+        continue;
+      }
+      if (topCreatorsRef.current.some((p) => p.uid === targetUid)) continue;
+      if (attemptedXpUidsRef.current.has(targetUid) || inFlightXpUidsRef.current.has(targetUid)) {
+        continue;
+      }
+      pending.push(targetUid);
+    }
+
+    if (pending.length === 0) return;
+
+    pending.forEach((id) => inFlightXpUidsRef.current.add(id));
+    const fetched: Record<string, XpProfile> = {};
+
+    try {
+      for (let i = 0; i < pending.length; i += 10) {
+        const chunk = pending.slice(i, i + 10);
+        chunk.forEach((id) => attemptedXpUidsRef.current.add(id));
+        await Promise.all(
+          chunk.map(async (singleUid) => {
+            try {
+              const snap = await getDoc(doc(db, 'xpProfiles', singleUid));
+              if (snap.exists()) {
+                fetched[snap.id] = parseXpProfileDoc(
+                  snap.id,
+                  snap.data() as Record<string, unknown>
+                );
+              }
+            } catch {
+              // Ignore single missing/denied profile
+            }
+          })
+        );
+      }
+
+      if (Object.keys(fetched).length > 0) {
+        setCachedXpProfiles((prev) => ({ ...prev, ...fetched }));
+      }
+    } finally {
+      pending.forEach((id) => inFlightXpUidsRef.current.delete(id));
+    }
   }, []);
 
   const uid = firebaseUser?.uid ?? null;
@@ -177,6 +316,7 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!authReady || !uid) {
       setOwnXpProfile(null);
+      setOwnXpProfileLoaded(false);
       setXpTransactions([]);
       setNotifications([]);
       setDailyChallenges([]);
@@ -184,8 +324,12 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
       initInFlightRef.current = null;
       loginClaimAttemptedRef.current = null;
       reconcileAttemptedRef.current = null;
+      knownClaimedIdsRef.current = new Set();
+      followerRecoveryInFlightRef.current = false;
       return;
     }
+
+    setOwnXpProfileLoaded(false);
 
     const unsubOwnXp = onSnapshot(
       doc(db, 'xpProfiles', uid),
@@ -195,9 +339,10 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
         } else {
           setOwnXpProfile(null);
         }
+        setOwnXpProfileLoaded(true);
       },
       () => {
-        // Handled by initialization effect
+        setOwnXpProfileLoaded(true);
       }
     );
 
@@ -260,14 +405,28 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, uid]);
 
-  // 3. Auto-initialize XP profile (for pre-existing accounts) + claim once-per-IST-day login (+5 XP)
+  // 3. Auto-initialize XP profile + claim once-per-IST-day login (+5 XP)
   useEffect(() => {
-    if (!authReady || !timeSynced || !uid || !currentUser || !firebaseUser?.emailVerified) return;
+    if (
+      !authReady ||
+      !timeSynced ||
+      !uid ||
+      !currentUser ||
+      !firebaseUser?.emailVerified ||
+      !ownXpProfileLoaded
+    ) {
+      return;
+    }
 
     const todayKey = getIstDateKey(getNow());
     const claimGuardKey = `${uid}_${todayKey}`;
     if (loginClaimAttemptedRef.current === claimGuardKey) return;
     if (initInFlightRef.current === claimGuardKey) return;
+
+    if (ownXpProfile?.lastLoginRewardDate === todayKey) {
+      loginClaimAttemptedRef.current = claimGuardKey;
+      return;
+    }
 
     initInFlightRef.current = claimGuardKey;
     let cancelled = false;
@@ -283,7 +442,6 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
         );
         if (cancelled || !xpProf) return;
 
-        // Check if daily login already claimed for today (IST)
         if (xpProf.lastLoginRewardDate === todayKey) {
           loginClaimAttemptedRef.current = claimGuardKey;
           return;
@@ -297,26 +455,38 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
-        const batch = writeBatch(db);
-        stageXpAwardOnBatch(batch, {
-          targetProfile: xpProf,
-          actorUid: uid,
-          eventId: loginEventId,
-          type: 'daily_login',
-          amount: XP_REWARDS.daily_login,
-          referenceId: todayKey,
-          reason: `Daily login (${todayKey} IST)`,
-          notificationTitle: '+5 XP — Daily Login',
-          notificationMessage: 'Welcome back to Slangur! You earned +5 XP for your daily login.',
-          notificationKind: 'xp',
-          notificationLinkTo: '/profile',
-          now: getNow(),
-        });
+        const commitLoginBatch = async (profileSnapshot: XpProfile) => {
+          const batch = writeBatch(db);
+          stageXpAwardOnBatch(batch, {
+            targetProfile: profileSnapshot,
+            actorUid: uid,
+            eventId: loginEventId,
+            type: 'daily_login',
+            amount: XP_REWARDS.daily_login,
+            referenceId: todayKey,
+            reason: `Daily login (${todayKey} IST)`,
+            notificationTitle: '+5 XP — Daily Login',
+            notificationMessage: 'Welcome back to Slangur! You earned +5 XP for your daily login.',
+            notificationKind: 'xp',
+            notificationLinkTo: '/profile',
+            now: getNow(),
+          });
+          await batch.commit();
+        };
 
-        await batch.commit();
+        try {
+          await commitLoginBatch(xpProf);
+        } catch (firstErr) {
+          const freshXp = await fetchFreshXpProfile(uid);
+          if (freshXp && freshXp.xp !== xpProf.xp) {
+            await commitLoginBatch(freshXp);
+          } else {
+            throw firstErr;
+          }
+        }
+
         loginClaimAttemptedRef.current = claimGuardKey;
       } catch (err) {
-        // Concurrent multi-tab races are deduplicated by Firestore rules; surface unexpected issues in dev logs
         console.warn('Daily login XP claim skipped:', err);
         loginClaimAttemptedRef.current = claimGuardKey;
       } finally {
@@ -331,16 +501,29 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, timeSynced, uid, currentUser, firebaseUser?.emailVerified, getNow]);
+  }, [
+    authReady,
+    timeSynced,
+    ownXpProfileLoaded,
+    uid,
+    currentUser?.username,
+    currentUser?.avatarUrl,
+    firebaseUser?.emailVerified,
+    ownXpProfile?.lastLoginRewardDate,
+    getNow,
+  ]);
 
   // 3b. Safe one-time reconciliation of legacy follower/following counts against actual subcollections
+  const isCountsReconciled = Boolean(ownXpProfile?.countsReconciled);
+
   useEffect(() => {
     if (
       !authReady ||
+      !ownXpProfileLoaded ||
       !uid ||
       !firebaseUser?.emailVerified ||
       !ownXpProfile ||
-      ownXpProfile.countsReconciled
+      isCountsReconciled
     ) {
       return;
     }
@@ -373,7 +556,7 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
             storedLifetimeUniqueFollowers: parsed.lifetimeUniqueFollowers,
             storedFollowingCount: parsed.followingCount,
             hasFollowingCountField: typeof raw.followingCount === 'number',
-            hasReconciledFlag: raw.countsReconciled === true,
+            hasReconciledFlag: false,
             actualFollowerUids,
             actualFollowingUids,
           });
@@ -399,25 +582,128 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, uid, firebaseUser?.emailVerified, ownXpProfile]);
+  }, [
+    authReady,
+    ownXpProfileLoaded,
+    uid,
+    firebaseUser?.emailVerified,
+    ownXpProfile?.uid,
+    isCountsReconciled,
+  ]);
+
+  // 3d. Lightweight owner recovery if lifetimeUniqueFollowers crosses a milestone mid-session
+  const ownLifetimeFollowers = ownXpProfile?.lifetimeUniqueFollowers ?? 0;
+  useEffect(() => {
+    if (
+      !authReady ||
+      !timeSynced ||
+      !ownXpProfileLoaded ||
+      !uid ||
+      !firebaseUser?.emailVerified ||
+      ownLifetimeFollowers < 10
+    ) {
+      return;
+    }
+
+    const known = new Set<string>([
+      ...knownClaimedIdsRef.current,
+      ...xpTransactions.map((t) => t.eventId),
+    ]);
+    const localIds = readLocalClaimedEventIds(uid);
+    localIds.forEach((id) => known.add(id));
+
+    const eligible = getEligibleFollowerMilestones(ownLifetimeFollowers, known, uid);
+    if (eligible.length === 0 || followerRecoveryInFlightRef.current) return;
+
+    let cancelled = false;
+    followerRecoveryInFlightRef.current = true;
+
+    const timer = setTimeout(async () => {
+      try {
+        for (const milestone of eligible) {
+          if (cancelled) break;
+          const eventId = makeFollowerMilestoneEventId(uid, milestone);
+          try {
+            const existingSnap = await getDoc(doc(db, 'xpEvents', eventId));
+            if (existingSnap.exists()) {
+              knownClaimedIdsRef.current.add(eventId);
+              localIds.add(eventId);
+              writeLocalClaimedEventIds(uid, localIds);
+              continue;
+            }
+          } catch {
+            // Continue cautiously
+          }
+
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            const freshOwn = await fetchFreshXpProfile(uid);
+            if (cancelled || !freshOwn || freshOwn.lifetimeUniqueFollowers < milestone) break;
+            try {
+              const batch = writeBatch(db);
+              stageXpAwardOnBatch(batch, {
+                targetProfile: freshOwn,
+                actorUid: uid,
+                eventId,
+                type: 'follower_milestone',
+                amount: XP_REWARDS.follower_milestone,
+                referenceId: String(milestone),
+                reason: `Reached ${milestone} followers milestone`,
+                notificationTitle: `+20 XP — ${milestone} Followers!`,
+                notificationMessage: `You reached ${milestone} unique followers on Slangur! +20 XP`,
+                notificationKind: 'milestone',
+                notificationLinkTo: '/profile',
+                now: getNow(),
+              });
+              await batch.commit();
+              knownClaimedIdsRef.current.add(eventId);
+              localIds.add(eventId);
+              writeLocalClaimedEventIds(uid, localIds);
+              break;
+            } catch {
+              const checkAfter = await fetchFreshXpProfile(uid);
+              if (!checkAfter || checkAfter.xp === freshOwn.xp) {
+                break;
+              }
+            }
+          }
+        }
+      } catch {
+        // Non-fatal
+      } finally {
+        followerRecoveryInFlightRef.current = false;
+      }
+    }, 1200);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      followerRecoveryInFlightRef.current = false;
+    };
+  }, [
+    authReady,
+    timeSynced,
+    ownXpProfileLoaded,
+    uid,
+    firebaseUser?.emailVerified,
+    ownLifetimeFollowers,
+    xpTransactions,
+    getNow,
+  ]);
 
   // 4. Detect level-up transitions and trigger celebration modal once per level
+  const ownLevel = ownXpProfile?.level ?? 0;
+  const ownXpValue = ownXpProfile?.xp ?? 0;
+  const ownLastCelebratedLevel = ownXpProfile?.lastCelebratedLevel ?? 1;
   useEffect(() => {
-    if (!ownXpProfile) return;
-    if (ownXpProfile.level > ownXpProfile.lastCelebratedLevel && ownXpProfile.level > 1) {
-      const cfg = getRoleConfigForLevel(ownXpProfile.level);
-      setActiveCelebration({
-        previousLevel: ownXpProfile.lastCelebratedLevel,
-        newLevel: ownXpProfile.level,
-        defaultRole: cfg.defaultRole,
-        requiredXp: cfg.requiredXp,
-        totalXp: ownXpProfile.xp,
-        unlockedCustomTitle:
-          ownXpProfile.lastCelebratedLevel < CUSTOM_ROLE_UNLOCK_LEVEL &&
-          ownXpProfile.level >= CUSTOM_ROLE_UNLOCK_LEVEL,
-      });
+    const nextCelebration = evaluateLevelUpCelebration({
+      xpStateLoaded: ownXpProfileLoaded,
+      xpProfile: ownXpProfile ? { level: ownLevel, xp: ownXpValue } : null,
+      lastCelebratedLevel: ownLastCelebratedLevel,
+    });
+    if (nextCelebration) {
+      setActiveCelebration(nextCelebration);
     }
-  }, [ownXpProfile]);
+  }, [ownXpProfileLoaded, ownXpProfile, ownLevel, ownXpValue, ownLastCelebratedLevel]);
 
   const dismissCelebration = useCallback(async () => {
     const celebration = activeCelebration;
@@ -448,13 +734,13 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
 
     setChallengesLoading(true);
     try {
-      const publishProof =
-        cloudEntries.find(
+      let publishProof =
+        cloudEntriesRef.current.find(
           (entry) =>
             entry.creatorUid === uid && getIstDateKey(new Date(entry.createdAt)) === todayKey
         )?.id ?? null;
 
-      // Query user's own events and comments to verify share & discussion proofs
+      // Query user's own events and comments to verify publish, share & discussion proofs
       const [eventsSnap, commentsSnap] = await Promise.all([
         getDocs(query(collection(db, 'xpEvents'), where('actorUid', '==', uid), limit(100))),
         getDocs(query(collection(db, 'comments'), where('authorUid', '==', uid), limit(100))),
@@ -467,6 +753,9 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
         const d = snap.data();
         if (d.type === 'daily_challenge') {
           claimedChallengeIds.add(snap.id);
+        }
+        if (d.type === 'publish_slang' && d.istDate === todayKey && !publishProof) {
+          publishProof = typeof d.referenceId === 'string' && d.referenceId ? d.referenceId : snap.id;
         }
         if (d.type === 'share_slang' && d.istDate === todayKey && !shareProofId) {
           shareProofId = snap.id;
@@ -506,12 +795,12 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setChallengesLoading(false);
     }
-  }, [uid, cloudEntries, getNow]);
+  }, [uid, getNow]);
 
   useEffect(() => {
     if (!authReady) return;
     void refreshDailyChallenges();
-  }, [authReady, uid, cloudEntries.length, xpTransactions.length, refreshDailyChallenges]);
+  }, [authReady, uid, xpTransactions.length, refreshDailyChallenges]);
 
   const claimDailyChallenge = useCallback(
     async (type: DailyChallengeType): Promise<{ ok: boolean; error?: string }> => {
@@ -539,7 +828,8 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
           uid,
           currentUser.username,
           currentUser.avatarUrl,
-          getNow()
+          getNow(),
+          currentUser.isPublic
         );
         if (!xpProf) {
           return { ok: false, error: 'Could not load your XP profile.' };
@@ -553,23 +843,36 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
           return { ok: false, error: 'Challenge reward already claimed.' };
         }
 
-        const batch = writeBatch(db);
-        stageXpAwardOnBatch(batch, {
-          targetProfile: xpProf,
-          actorUid: uid,
-          eventId,
-          type: 'daily_challenge',
-          amount: XP_REWARDS.daily_challenge,
-          referenceId: target.proofId,
-          reason: `Completed daily challenge: ${target.title}`,
-          notificationTitle: '+25 XP — Daily Challenge Complete',
-          notificationMessage: `You earned +25 XP for completing "${target.title}"!`,
-          notificationKind: 'xp',
-          notificationLinkTo: '/profile',
-          now: getNow(),
-        });
+        const commitChallengeBatch = async (profileSnapshot: XpProfile) => {
+          const batch = writeBatch(db);
+          stageXpAwardOnBatch(batch, {
+            targetProfile: profileSnapshot,
+            actorUid: uid,
+            eventId,
+            type: 'daily_challenge',
+            amount: XP_REWARDS.daily_challenge,
+            referenceId: target.proofId!,
+            reason: `Completed daily challenge: ${target.title}`,
+            notificationTitle: '+25 XP — Daily Challenge Complete',
+            notificationMessage: `You earned +25 XP for completing "${target.title}"!`,
+            notificationKind: 'xp',
+            notificationLinkTo: '/profile',
+            now: getNow(),
+          });
+          await batch.commit();
+        };
 
-        await batch.commit();
+        try {
+          await commitChallengeBatch(xpProf);
+        } catch (firstErr) {
+          const freshXp = await fetchFreshXpProfile(uid);
+          if (freshXp && freshXp.xp !== xpProf.xp) {
+            await commitChallengeBatch(freshXp);
+          } else {
+            throw firstErr;
+          }
+        }
+
         await refreshDailyChallenges();
         return { ok: true };
       } catch {
@@ -592,6 +895,9 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
       let sharerAwarded = false;
       let creatorAwarded = false;
       const now = getNow();
+      const isThirdPartyCloudShare = Boolean(
+        entry.isCloud && entry.creatorUid && entry.creatorUid !== uid
+      );
 
       // Batch 1: Sharer +5 XP (one reward per user per slang) + atomic sharesCount increment
       try {
@@ -608,30 +914,69 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
             now
           );
           if (sharerXp) {
-            const batch = writeBatch(db);
-            stageXpAwardOnBatch(batch, {
-              targetProfile: sharerXp,
-              actorUid: uid,
-              eventId: shareEventId,
-              type: 'share_slang',
-              amount: XP_REWARDS.share_slang,
-              referenceId: entry.id,
-              reason: `Shared "${entry.term}"`,
-              skipXpNotification: true, // Avoid noisy notification spam for minor +5 share actions
-              now,
-            });
-            if (liveSlangSnap && liveSlangSnap.exists()) {
-              const prevShares =
-                typeof liveSlangSnap.data().sharesCount === 'number'
-                  ? liveSlangSnap.data().sharesCount
-                  : 0;
-              batch.update(doc(db, 'slang', entry.id), {
-                sharesCount: prevShares + 1,
-                lastEngagementAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
+            const commitShareBatch = async (
+              profileSnapshot: XpProfile,
+              slangData: Record<string, unknown> | null
+            ): Promise<number | null> => {
+              const batch = writeBatch(db);
+              stageXpAwardOnBatch(batch, {
+                targetProfile: profileSnapshot,
+                actorUid: uid,
+                eventId: shareEventId,
+                type: 'share_slang',
+                amount: XP_REWARDS.share_slang,
+                referenceId: entry.id,
+                reason: `Shared "${entry.term}"`,
+                skipXpNotification: true, // Avoid noisy notification spam for minor +5 share actions
+                now,
               });
+              let nextSharesCount: number | null = null;
+              if (slangData) {
+                const prevShares =
+                  typeof slangData.sharesCount === 'number' ? slangData.sharesCount : 0;
+                nextSharesCount = prevShares + 1;
+                batch.update(doc(db, 'slang', entry.id), {
+                  sharesCount: nextSharesCount,
+                  lastEngagementAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              }
+              await batch.commit();
+              return nextSharesCount;
+            };
+
+            let nextSharesCount: number | null = null;
+            const initialSlangData =
+              liveSlangSnap && liveSlangSnap.exists()
+                ? (liveSlangSnap.data() as Record<string, unknown>)
+                : null;
+
+            try {
+              nextSharesCount = await commitShareBatch(sharerXp, initialSlangData);
+            } catch (firstErr) {
+              const [freshXp, freshSlangSnap] = await Promise.all([
+                fetchFreshXpProfile(uid),
+                entry.isCloud ? getDoc(doc(db, 'slang', entry.id)) : Promise.resolve(null),
+              ]);
+              if (freshXp && freshXp.xp !== sharerXp.xp) {
+                const freshSlangData =
+                  freshSlangSnap && freshSlangSnap.exists()
+                    ? (freshSlangSnap.data() as Record<string, unknown>)
+                    : null;
+                nextSharesCount = await commitShareBatch(freshXp, freshSlangData);
+              } else {
+                throw firstErr;
+              }
             }
-            await batch.commit();
+
+            if (nextSharesCount !== null) {
+              const finalShares = nextSharesCount;
+              patchCachedCloudEntry(entry.id, (prev) => ({
+                ...prev,
+                sharesCount: finalShares,
+                lastEngagementAt: now.toISOString(),
+              }));
+            }
             sharerAwarded = true;
           }
         }
@@ -639,8 +984,8 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
         // Non-fatal: share link still worked
       }
 
-      // Batch 2: Creator +10 XP (only for cloud slang shared by a different unique user)
-      if (entry.isCloud && entry.creatorUid && entry.creatorUid !== uid) {
+      // Batch 2: Creator +10 XP (only for cloud slang shared by a different unique user; if denied for private creator, owner self-claims via uniqueSharers)
+      if (isThirdPartyCloudShare && entry.creatorUid) {
         try {
           const creatorEventId = makeCreatorShareEventId(entry.id, uid);
           const [existingCreatorEvent, creatorXpSnap] = await Promise.all([
@@ -677,7 +1022,7 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
 
       return { sharerAwarded, creatorAwarded };
     },
-    [firebaseUser, currentUser, uid, getNow]
+    [firebaseUser, currentUser, uid, getNow, patchCachedCloudEntry]
   );
 
   // 7. Custom Role Title (Level 4+ ONLY — server-side validation + Firestore rule enforcement)
@@ -856,7 +1201,7 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
       try {
         const now = getNow();
 
-        // Ensure the acting user has an xpProfiles/{uid} doc so followingCount updates atomically
+        // Ensure the acting user has xpProfiles/{uid} so followingCount updates atomically
         const ensuredActor = await ensureXpProfileExists(
           uid,
           currentUser.username,
@@ -872,14 +1217,19 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
         }
 
         const txResult = await runTransaction(db, async (tx) => {
-          const [followerSnap, followingMirrorSnap, uniqueSnap, targetXpSnap, actorXpSnap] =
-            await Promise.all([
-              tx.get(followerRef),
-              tx.get(followingMirrorRef),
-              tx.get(uniqueFollowerRef),
-              tx.get(targetXpRef),
-              tx.get(actorXpRef),
-            ]);
+          const [
+            followerSnap,
+            followingMirrorSnap,
+            uniqueSnap,
+            targetXpSnap,
+            actorXpSnap,
+          ] = await Promise.all([
+            tx.get(followerRef),
+            tx.get(followingMirrorRef),
+            tx.get(uniqueFollowerRef),
+            tx.get(targetXpRef),
+            tx.get(actorXpRef),
+          ]);
 
           const targetProfileSnap = !targetXpSnap.exists()
             ? await tx.get(targetProfileRef)
@@ -914,6 +1264,7 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
               error: plan.error,
               following: plan.following,
               isFirstUniqueFollow: false,
+              prevLifetimeUnique: parsedTargetXp?.lifetimeUniqueFollowers ?? 0,
               nextLifetimeUnique: parsedTargetXp?.lifetimeUniqueFollowers ?? 0,
               updatedTargetXp: parsedTargetXp,
               updatedActorXp: parsedActorXp,
@@ -1025,6 +1376,7 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
             ok: true,
             following: plan.following,
             isFirstUniqueFollow: plan.following && plan.writeUniqueFollowerDoc,
+            prevLifetimeUnique: parsedTargetXp?.lifetimeUniqueFollowers ?? 0,
             nextLifetimeUnique: plan.nextTargetLifetimeUniqueFollowers,
             updatedTargetXp: nextTargetXpSnapshot,
             updatedActorXp: nextActorXpSnapshot,
@@ -1043,7 +1395,8 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
         if (txResult.updatedTargetXp) {
           const syncedTarget = txResult.updatedTargetXp;
           setWatchedXpProfiles((prev) => ({ ...prev, [targetUid]: syncedTarget }));
-          setPublicXpProfiles((prev) =>
+          setCachedXpProfiles((prev) => ({ ...prev, [targetUid]: syncedTarget }));
+          setTopCreators((prev) =>
             prev.some((p) => p.uid === targetUid)
               ? prev.map((p) => (p.uid === targetUid ? syncedTarget : p))
               : prev
@@ -1055,44 +1408,57 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
         }
 
         // Check follower milestone reward (+20 XP at 10, 25, 50, 100, 250 lifetime unique followers)
+        // Retries safely against live xpProfiles on concurrent XP contention; owner recovery (3d) also protects edge cases.
         if (txResult.isFirstUniqueFollow && txResult.updatedTargetXp) {
-          try {
-            const claimedSet = new Set<number>();
-            for (const m of FOLLOWER_MILESTONES) {
-              if (txResult.nextLifetimeUnique >= m) {
-                const evSnap = await getDoc(
-                  doc(db, 'xpEvents', makeFollowerMilestoneEventId(targetUid, m))
-                );
-                if (evSnap.exists()) {
-                  claimedSet.add(m);
+          const nextMilestone = getCrossedFollowerMilestone(
+            txResult.prevLifetimeUnique,
+            txResult.nextLifetimeUnique
+          );
+          if (nextMilestone !== null) {
+            const milestoneEventId = makeFollowerMilestoneEventId(targetUid, nextMilestone);
+            let candidateProfile = txResult.updatedTargetXp;
+            const maxAttempts = 3;
+
+            for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+              try {
+                const rewardBatch = writeBatch(db);
+                stageXpAwardOnBatch(rewardBatch, {
+                  targetProfile: candidateProfile,
+                  actorUid: uid,
+                  eventId: milestoneEventId,
+                  type: 'follower_milestone',
+                  amount: XP_REWARDS.follower_milestone,
+                  referenceId: String(nextMilestone),
+                  reason: `Reached ${nextMilestone} followers milestone`,
+                  notificationTitle: `+20 XP — ${nextMilestone} Followers!`,
+                  notificationMessage: `You reached ${nextMilestone} unique followers on Slangur! +20 XP`,
+                  notificationKind: 'milestone',
+                  notificationLinkTo: '/profile',
+                  now: getNow(),
+                });
+                await rewardBatch.commit();
+                break;
+              } catch {
+                if (attempt >= maxAttempts - 1) break;
+                const delayMs = 120 + Math.floor(Math.random() * 140);
+                await new Promise((resolve) => setTimeout(resolve, delayMs));
+                let freshTarget: XpProfile | null = null;
+                try {
+                  freshTarget = await fetchFreshXpProfile(targetUid);
+                } catch {
+                  break;
                 }
+                if (
+                  !freshTarget ||
+                  (freshTarget.xp === candidateProfile.xp &&
+                    freshTarget.weeklyXp === candidateProfile.weeklyXp &&
+                    freshTarget.monthlyXp === candidateProfile.monthlyXp)
+                ) {
+                  break;
+                }
+                candidateProfile = freshTarget;
               }
             }
-            const nextMilestone = getNextEligibleFollowerMilestone(
-              txResult.nextLifetimeUnique,
-              claimedSet
-            );
-            if (nextMilestone !== null) {
-              const milestoneEventId = makeFollowerMilestoneEventId(targetUid, nextMilestone);
-              const rewardBatch = writeBatch(db);
-              stageXpAwardOnBatch(rewardBatch, {
-                targetProfile: txResult.updatedTargetXp,
-                actorUid: uid,
-                eventId: milestoneEventId,
-                type: 'follower_milestone',
-                amount: XP_REWARDS.follower_milestone,
-                referenceId: String(nextMilestone),
-                reason: `Reached ${nextMilestone} followers milestone`,
-                notificationTitle: `+20 XP — ${nextMilestone} Followers!`,
-                notificationMessage: `You reached ${nextMilestone} unique followers on Slangur! +20 XP`,
-                notificationKind: 'milestone',
-                notificationLinkTo: '/profile',
-                now: getNow(),
-              });
-              await rewardBatch.commit();
-            }
-          } catch {
-            // Non-fatal
           }
         }
 
@@ -1201,33 +1567,52 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
         score: item.score,
       }));
 
-      if (!ownXpProfile) {
+      if (profiles.length > 0) {
+        setCachedXpProfiles((prev) => {
+          const next = { ...prev };
+          profiles.forEach((p) => {
+            next[p.uid] = p;
+            attemptedXpUidsRef.current.add(p.uid);
+          });
+          return next;
+        });
+        if (period === 'all-time') {
+          topCreatorsLoadedRef.current = true;
+          setTopCreators(profiles.slice(0, 5));
+        }
+      }
+
+      const liveOwnXp = ownXpProfileRef.current;
+      if (!liveOwnXp) {
         return { rows, currentUserRow: null, outsideTop100: false };
       }
 
-      const ownFound = rows.find((r) => r.profile.uid === ownXpProfile.uid) ?? null;
+      const ownFound = rows.find((r) => r.profile.uid === liveOwnXp.uid) ?? null;
       if (ownFound) {
         return { rows, currentUserRow: ownFound, outsideTop100: false };
       }
 
-      const ownScore = getLeaderboardScoreForPeriod(ownXpProfile, period, now);
+      const ownScore = getLeaderboardScoreForPeriod(liveOwnXp, period, now);
       return {
         rows,
         currentUserRow: {
           rank: rows.length + 1,
-          profile: ownXpProfile,
+          profile: liveOwnXp,
           score: ownScore,
         },
         outsideTop100: rows.length >= 100,
       };
     },
-    [getNow, ownXpProfile]
+    [getNow]
   );
 
   // Lookup maps for rendering Role Badges & live counts beside usernames across Slangur
   const xpProfilesByUid = useMemo(() => {
     const map: Record<string, XpProfile> = {};
-    publicXpProfiles.forEach((p) => {
+    topCreators.forEach((p) => {
+      map[p.uid] = p;
+    });
+    Object.values(cachedXpProfiles).forEach((p) => {
       map[p.uid] = p;
     });
     Object.values(watchedXpProfiles).forEach((p) => {
@@ -1237,7 +1622,7 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
       map[ownXpProfile.uid] = ownXpProfile;
     }
     return map;
-  }, [publicXpProfiles, watchedXpProfiles, ownXpProfile]);
+  }, [topCreators, cachedXpProfiles, watchedXpProfiles, ownXpProfile]);
 
   const xpProfilesByUsernameLower = useMemo(() => {
     const map: Record<string, XpProfile> = {};
@@ -1266,6 +1651,7 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<XpContextValue>(
     () => ({
       ownXpProfile,
+      topCreators,
       xpProfilesByUid,
       xpTransactions,
       notifications,
@@ -1273,11 +1659,14 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
       dailyChallenges,
       challengesLoading,
       activeCelebration,
+      selfClaimDiagnostics,
       istDateKey,
       istWeekKey,
       istMonthKey,
       getXpProfileByUid,
       getXpProfileByUsername,
+      loadTopCreators,
+      ensureXpProfilesLoaded,
       watchXpProfile,
       dismissCelebration,
       recordSlangShare,
@@ -1292,6 +1681,7 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       ownXpProfile,
+      topCreators,
       xpProfilesByUid,
       xpTransactions,
       notifications,
@@ -1299,11 +1689,14 @@ export function XpProvider({ children }: { children: React.ReactNode }) {
       dailyChallenges,
       challengesLoading,
       activeCelebration,
+      selfClaimDiagnostics,
       istDateKey,
       istWeekKey,
       istMonthKey,
       getXpProfileByUid,
       getXpProfileByUsername,
+      loadTopCreators,
+      ensureXpProfilesLoaded,
       watchXpProfile,
       dismissCelebration,
       recordSlangShare,

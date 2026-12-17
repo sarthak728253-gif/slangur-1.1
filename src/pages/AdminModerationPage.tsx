@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -34,7 +34,19 @@ export function AdminModerationPage() {
     deleteSlangEntry,
     removeSlangAndResolveReport,
     deleteComment,
+    watchSlangArchive,
+    watchAdminQueues,
   } = useSlang();
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    const unsubArchive = watchSlangArchive();
+    const unsubQueues = watchAdminQueues();
+    return () => {
+      unsubArchive();
+      unsubQueues();
+    };
+  }, [isAdmin, watchSlangArchive, watchAdminQueues]);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('reports');
   const [reportFilter, setReportFilter] = useState<ReportFilter>('open');

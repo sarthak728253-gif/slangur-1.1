@@ -33,6 +33,7 @@ export function ProfileHeader({
   onSignOutClick,
 }: ProfileHeaderProps) {
   const initials = profile.username.slice(0, 2).toUpperCase();
+  const isPrivateVisitor = !isOwner && !profile.isPublic;
 
   return (
     <section className="border-b-2 border-[#080808] dark:border-[#F8F7EF]/20 bg-[#F1F56A] dark:bg-[#1C1C1C]">
@@ -72,7 +73,7 @@ export function ProfileHeader({
                 <h1 className="font-display text-3xl sm:text-5xl leading-none tracking-tight text-[#080808] dark:text-[#F8F7EF] break-all">
                   @{profile.username}
                 </h1>
-                {xpProfile && (
+                {!isPrivateVisitor && xpProfile && (
                   <RoleBadge
                     level={xpProfile.level}
                     title={xpProfile.activeRoleTitle}
@@ -82,15 +83,17 @@ export function ProfileHeader({
                 )}
               </div>
 
-              {profile.bio ? (
-                <p className="mt-3 max-w-xl text-sm sm:text-base leading-relaxed text-[#080808]/85 dark:text-[#F8F7EF]/85">
-                  {profile.bio}
-                </p>
-              ) : (
-                isOwner && (
-                  <p className="mt-3 text-sm text-[#080808]/65 dark:text-[#F8F7EF]/60">
-                    No bio yet — totally optional. Add one anytime if you feel like it.
+              {!isPrivateVisitor && (
+                profile.bio ? (
+                  <p className="mt-3 max-w-xl text-sm sm:text-base leading-relaxed text-[#080808]/85 dark:text-[#F8F7EF]/85">
+                    {profile.bio}
                   </p>
+                ) : (
+                  isOwner && (
+                    <p className="mt-3 text-sm text-[#080808]/65 dark:text-[#F8F7EF]/60">
+                      No bio yet — totally optional. Add one anytime if you feel like it.
+                    </p>
+                  )
                 )
               )}
             </div>
@@ -144,64 +147,66 @@ export function ProfileHeader({
           </div>
         </div>
 
-        {/* Statistics strip */}
-        <dl className="mt-10 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-[2px] border-2 border-[#080808] dark:border-[#F8F7EF]/25 bg-[#080808] dark:bg-[#F8F7EF]/20">
-          <div className="bg-[#FFFFFF] dark:bg-[#252525] px-4 py-4 sm:px-5 sm:py-5">
-            <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
-              Lifetime XP
-            </dt>
-            <dd
-              className="mt-1.5 font-display text-2xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F1F56A]"
-              data-testid="stat-xp"
-            >
-              {(xpProfile?.xp ?? 0).toLocaleString()}
-            </dd>
-          </div>
-          <div className="bg-[#FFFFFF] dark:bg-[#252525] px-4 py-4 sm:px-5 sm:py-5">
-            <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
-              Followers
-            </dt>
-            <dd
-              className="mt-1.5 font-display text-2xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F8F7EF]"
-              data-testid="stat-followers"
-            >
-              {(xpProfile?.followersCount ?? 0).toLocaleString()}
-            </dd>
-          </div>
-          <div className="bg-[#FFFFFF] dark:bg-[#252525] px-4 py-4 sm:px-5 sm:py-5">
-            <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
-              Following
-            </dt>
-            <dd
-              className="mt-1.5 font-display text-2xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F8F7EF]"
-              data-testid="stat-following"
-            >
-              {(xpProfile?.followingCount ?? 0).toLocaleString()}
-            </dd>
-          </div>
-          <div className="bg-[#FFFFFF] dark:bg-[#252525] px-4 py-4 sm:px-5 sm:py-5">
-            <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
-              Slang published
-            </dt>
-            <dd
-              className="mt-1.5 font-display text-2xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F8F7EF]"
-              data-testid="stat-published"
-            >
-              {stats.publishedCount.toLocaleString()}
-            </dd>
-          </div>
-          <div className="col-span-2 sm:col-span-2 lg:col-span-1 bg-[#FFFFFF] dark:bg-[#252525] px-4 py-4 sm:px-5 sm:py-5">
-            <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
-              Total raises received
-            </dt>
-            <dd
-              className="mt-1.5 font-display text-2xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F8F7EF]"
-              data-testid="stat-votes"
-            >
-              {stats.totalVotesReceived.toLocaleString()}
-            </dd>
-          </div>
-        </dl>
+        {/* Statistics strip (suppressed for non-owner visitors viewing a private profile) */}
+        {!isPrivateVisitor && (
+          <dl className="mt-10 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-[2px] border-2 border-[#080808] dark:border-[#F8F7EF]/25 bg-[#080808] dark:bg-[#F8F7EF]/20">
+            <div className="bg-[#FFFFFF] dark:bg-[#252525] px-4 py-4 sm:px-5 sm:py-5">
+              <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
+                Lifetime XP
+              </dt>
+              <dd
+                className="mt-1.5 font-display text-2xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F1F56A]"
+                data-testid="stat-xp"
+              >
+                {(xpProfile?.xp ?? 0).toLocaleString()}
+              </dd>
+            </div>
+            <div className="bg-[#FFFFFF] dark:bg-[#252525] px-4 py-4 sm:px-5 sm:py-5">
+              <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
+                Followers
+              </dt>
+              <dd
+                className="mt-1.5 font-display text-2xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F8F7EF]"
+                data-testid="stat-followers"
+              >
+                {(xpProfile?.followersCount ?? 0).toLocaleString()}
+              </dd>
+            </div>
+            <div className="bg-[#FFFFFF] dark:bg-[#252525] px-4 py-4 sm:px-5 sm:py-5">
+              <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
+                Following
+              </dt>
+              <dd
+                className="mt-1.5 font-display text-2xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F8F7EF]"
+                data-testid="stat-following"
+              >
+                {(xpProfile?.followingCount ?? 0).toLocaleString()}
+              </dd>
+            </div>
+            <div className="bg-[#FFFFFF] dark:bg-[#252525] px-4 py-4 sm:px-5 sm:py-5">
+              <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
+                Slang published
+              </dt>
+              <dd
+                className="mt-1.5 font-display text-2xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F8F7EF]"
+                data-testid="stat-published"
+              >
+                {stats.publishedCount.toLocaleString()}
+              </dd>
+            </div>
+            <div className="col-span-2 sm:col-span-2 lg:col-span-1 bg-[#FFFFFF] dark:bg-[#252525] px-4 py-4 sm:px-5 sm:py-5">
+              <dt className="text-xs font-semibold uppercase tracking-wider text-[#080808]/60 dark:text-[#F8F7EF]/60">
+                Total raises received
+              </dt>
+              <dd
+                className="mt-1.5 font-display text-2xl sm:text-4xl tabular-nums text-[#080808] dark:text-[#F8F7EF]"
+                data-testid="stat-votes"
+              >
+                {stats.totalVotesReceived.toLocaleString()}
+              </dd>
+            </div>
+          </dl>
+        )}
       </div>
     </section>
   );

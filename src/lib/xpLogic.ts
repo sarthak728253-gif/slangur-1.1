@@ -2,9 +2,11 @@ import type {
   DailyChallengeDefinition,
   DailyChallengeType,
   LeaderboardPeriod,
+  LevelUpCelebration,
   ProgressionSnapshot,
   RoleLevelConfig,
   XpActivityType,
+  XpPrivateState,
   XpProfile,
 } from '../types/xp.ts';
 
@@ -437,6 +439,345 @@ export function getNextEligibleFollowerMilestone(
   return null;
 }
 
+export function getCrossedFollowerMilestone(
+  prevLifetimeUnique: number,
+  nextLifetimeUnique: number
+): number | null {
+  for (let i = FOLLOWER_MILESTONES.length - 1; i >= 0; i -= 1) {
+    const m = FOLLOWER_MILESTONES[i];
+    if (prevLifetimeUnique < m && nextLifetimeUnique >= m) {
+      return m;
+    }
+  }
+  return null;
+}
+
+export function makeXpNotificationIds(eventId: string): {
+  xpNotifId: string;
+  levelUpNotifId: string;
+  customRoleNotifId: string;
+} {
+  return {
+    xpNotifId: `ntf_xp_${eventId}`,
+    levelUpNotifId: `ntf_lvl_${eventId}`,
+    customRoleNotifId: `ntf_role_${eventId}`,
+  };
+}
+
+export function getEligibleFollowerMilestones(
+  lifetimeUniqueFollowers: number,
+  claimedEventIds: ReadonlySet<string>,
+  targetUid: string
+): number[] {
+  if (!targetUid || lifetimeUniqueFollowers < FOLLOWER_MILESTONES[0]) {
+    return [];
+  }
+  return FOLLOWER_MILESTONES.filter(
+    (m) =>
+      lifetimeUniqueFollowers >= m &&
+      !claimedEventIds.has(makeFollowerMilestoneEventId(targetUid, m))
+  );
+}
+
+export interface SelfClaimSlangCandidateInput {
+  id: string;
+  term: string;
+  slug: string;
+  uniqueRaisesCount: number;
+  sharerUids: string[];
+}
+
+export type SelfClaimCandidate =
+  | {
+      type: 'follower_milestone';
+      eventId: string;
+      milestone: number;
+      amount: number;
+    }
+  | {
+      type: 'raise_milestone';
+      eventId: string;
+      slangId: string;
+      term: string;
+      slug: string;
+      amount: number;
+    }
+  | {
+      type: 'slang_shared';
+      eventId: string;
+      slangId: string;
+      sharerUid: string;
+      term: string;
+      slug: string;
+      amount: number;
+    };
+
+export function collectSelfClaimCandidates(input: {
+  uid: string;
+  lifetimeUniqueFollowers: number;
+  slangs: readonly SelfClaimSlangCandidateInput[];
+  claimedEventIds: ReadonlySet<string>;
+}): SelfClaimCandidate[] {
+  const candidates: SelfClaimCandidate[] = [];
+  const seenEvents = new Set<string>();
+
+  for (const m of getEligibleFollowerMilestones(
+    input.lifetimeUniqueFollowers,
+    input.claimedEventIds,
+    input.uid
+  )) {
+    const eventId = makeFollowerMilestoneEventId(input.uid, m);
+    if (!seenEvents.has(eventId)) {
+      seenEvents.add(eventId);
+      candidates.push({
+        type: 'follower_milestone',
+        eventId,
+        milestone: m,
+        amount: XP_REWARDS.follower_milestone,
+      });
+    }
+  }
+
+  for (const slang of input.slangs) {
+    if (slang.uniqueRaisesCount >= RAISE_MILESTONE_THRESHOLD) {
+      const eventId = makeRaiseMilestoneEventId(slang.id);
+      if (!input.claimedEventIds.has(eventId) && !seenEvents.has(eventId)) {
+        seenEvents.add(eventId);
+        candidates.push({
+          type: 'raise_milestone',
+          eventId,
+          slangId: slang.id,
+          term: slang.term,
+          slug: slang.slug,
+          amount: XP_REWARDS.raise_milestone,
+        });
+      }
+    }
+
+    for (const sharerUid of slang.sharerUids) {
+      if (!sharerUid || sharerUid === input.uid) continue;
+      const eventId = makeCreatorShareEventId(slang.id, sharerUid);
+      if (!input.claimedEventIds.has(eventId) && !seenEvents.has(eventId)) {
+        seenEvents.add(eventId);
+        candidates.push({
+          type: 'slang_shared',
+          eventId,
+          slangId: slang.id,
+          sharerUid,
+          term: slang.term,
+          slug: slang.slug,
+          amount: XP_REWARDS.slang_shared,
+        });
+      }
+    }
+  }
+
+  return candidates;
+}
+
+export const MAX_SELF_CLAIM_CACHE_IDS = 20000;
+
+export function isSelfClaimRelevantEventId(eventId: string): boolean {
+  return (
+    eventId.startsWith('follower_milestone_') ||
+    eventId.startsWith('raise_milestone_') ||
+    eventId.startsWith('creator_share_')
+  );
+}
+
+export function serializeClaimedEventIdsForStorage(
+  ids: ReadonlySet<string> | readonly string[],
+  maxEntries: number = MAX_SELF_CLAIM_CACHE_IDS
+): string[] {
+  const safeMax = Math.max(1, Math.floor(maxEntries));
+  const milestones: string[] = [];
+  const otherSelfClaims: string[] = [];
+  const seen = new Set<string>();
+
+  for (const id of ids) {
+    if (typeof id !== 'string' || !id || seen.has(id) || !isSelfClaimRelevantEventId(id)) {
+      continue;
+    }
+    seen.add(id);
+    if (id.startsWith('follower_milestone_')) {
+      milestones.push(id);
+    } else {
+      otherSelfClaims.push(id);
+    }
+  }
+
+  const remainingBudget = Math.max(0, safeMax - milestones.length);
+  const keptOthers =
+    otherSelfClaims.length > remainingBudget
+      ? otherSelfClaims.slice(-remainingBudget)
+      : otherSelfClaims;
+
+  return [...milestones, ...keptOthers];
+}
+
+export function persistClaimedEventIdsWithQuotaFallback(
+  storage: { setItem: (key: string, value: string) => void },
+  storageKey: string,
+  ids: ReadonlySet<string> | readonly string[],
+  maxEntries: number = MAX_SELF_CLAIM_CACHE_IDS
+): string[] {
+  let limit = Math.max(500, Math.floor(maxEntries));
+  while (limit >= 500) {
+    const candidate = serializeClaimedEventIdsForStorage(ids, limit);
+    try {
+      storage.setItem(storageKey, JSON.stringify(candidate));
+      return candidate;
+    } catch {
+      if (limit <= 500) {
+        return [];
+      }
+      limit = Math.max(500, Math.floor(limit / 2));
+    }
+  }
+  return [];
+}
+
+export interface SelfClaimScanDiagnostics {
+  eventsScanned: number;
+  eventsTruncated: boolean;
+  eventsReadFailed?: boolean;
+  resumedFromEventCursor: string | null;
+  nextEventCursor: string | null;
+  slangsScanned: number;
+  slangsTruncated: boolean;
+  slangsReadFailed?: boolean;
+  resumedFromSlangCursor: string | null;
+  nextSlangCursor: string | null;
+  sharersScanned: number;
+  truncatedSharerSlangIds: string[];
+  sharersTruncatedCount: number;
+  sharersReadFailedSlangIds?: string[];
+  sharersReadFailedCount?: number;
+  completedFullSlangPass: boolean;
+}
+
+export interface SelfClaimPaginationCheckpoint {
+  nextEventIdCursor: string | null;
+  nextSlangIdCursor: string | null;
+  nextSharerCursorBySlangId: Record<string, string>;
+  updatedAt: string;
+}
+
+export interface SelfClaimCheckpointAdvanceInput {
+  eventsTruncated: boolean;
+  eventsFailed?: boolean;
+  lastEventId: string | null;
+  slangsTruncated: boolean;
+  slangsFailed?: boolean;
+  lastSlangId: string | null;
+  processedSlangIds: readonly string[];
+  truncatedSharerCursorBySlangId: Readonly<Record<string, string>>;
+  failedSharerSlangIds?: readonly string[];
+  lastSharerCursorBySlangId?: Readonly<Record<string, string>>;
+  nowIso?: string;
+}
+
+const MAX_SHARER_CHECKPOINT_ENTRIES = 200;
+
+export function createEmptySelfClaimCheckpoint(): SelfClaimPaginationCheckpoint {
+  return {
+    nextEventIdCursor: null,
+    nextSlangIdCursor: null,
+    nextSharerCursorBySlangId: {},
+    updatedAt: '',
+  };
+}
+
+export function advanceSelfClaimCheckpoint(
+  prev: SelfClaimPaginationCheckpoint | null | undefined,
+  scan: SelfClaimCheckpointAdvanceInput
+): SelfClaimPaginationCheckpoint {
+  const prevSharers = prev?.nextSharerCursorBySlangId ?? {};
+  const nextSharers: Record<string, string> = {
+    ...prevSharers,
+  };
+  const failedSharerSet = new Set(scan.failedSharerSlangIds ?? []);
+
+  for (const slangId of scan.processedSlangIds) {
+    const truncatedCursor = scan.truncatedSharerCursorBySlangId[slangId];
+    if (truncatedCursor) {
+      nextSharers[slangId] = truncatedCursor;
+    } else if (failedSharerSet.has(slangId)) {
+      const partialCursor = scan.lastSharerCursorBySlangId?.[slangId];
+      if (partialCursor) {
+        nextSharers[slangId] = partialCursor;
+      } else if (prevSharers[slangId]) {
+        nextSharers[slangId] = prevSharers[slangId];
+      }
+    } else {
+      delete nextSharers[slangId];
+    }
+  }
+
+  // Bound stored per-slang sharer cursors to keep localStorage compact
+  const boundedEntries = Object.entries(nextSharers).slice(-MAX_SHARER_CHECKPOINT_ENTRIES);
+
+  const nextEventIdCursor =
+    scan.eventsTruncated || scan.eventsFailed
+      ? scan.lastEventId || prev?.nextEventIdCursor || null
+      : null;
+
+  const nextSlangIdCursor =
+    scan.slangsTruncated || scan.slangsFailed
+      ? scan.lastSlangId || prev?.nextSlangIdCursor || null
+      : null;
+
+  return {
+    nextEventIdCursor,
+    nextSlangIdCursor,
+    nextSharerCursorBySlangId: Object.fromEntries(boundedEntries),
+    updatedAt: scan.nowIso ?? new Date().toISOString(),
+  };
+}
+
+export function formatSelfClaimTruncationWarnings(diag: SelfClaimScanDiagnostics): string[] {
+  const warnings: string[] = [];
+  if (diag.eventsTruncated) {
+    warnings.push(
+      `xpEvents scan reached cap (${diag.eventsScanned} events); checkpoint saved at ${diag.nextEventCursor ?? 'end'} for next pass.`
+    );
+  }
+  if (diag.eventsReadFailed) {
+    warnings.push(
+      `xpEvents scan interrupted by a read error after ${diag.eventsScanned} events; cursor ${diag.nextEventCursor ?? 'start'} preserved.`
+    );
+  }
+  if (diag.slangsTruncated) {
+    warnings.push(
+      `Creator slang scan reached cap (${diag.slangsScanned} slangs); checkpoint saved at ${diag.nextSlangCursor ?? 'end'} for next pass.`
+    );
+  }
+  if (diag.slangsReadFailed) {
+    warnings.push(
+      `Creator slang scan interrupted by a read error after ${diag.slangsScanned} slangs; cursor ${diag.nextSlangCursor ?? 'start'} preserved.`
+    );
+  }
+  if (diag.sharersTruncatedCount > 0) {
+    const previewIds = diag.truncatedSharerSlangIds.slice(0, 5).join(', ');
+    const suffix =
+      diag.truncatedSharerSlangIds.length > 5
+        ? ` (+${diag.truncatedSharerSlangIds.length - 5} more)`
+        : '';
+    warnings.push(
+      `uniqueSharers scan reached cap on ${diag.sharersTruncatedCount} slang(s) [${previewIds}${suffix}]; per-slang cursors saved for resume.`
+    );
+  }
+  if ((diag.sharersReadFailedCount ?? 0) > 0) {
+    const failedIds = diag.sharersReadFailedSlangIds ?? [];
+    const previewIds = failedIds.slice(0, 5).join(', ');
+    const suffix = failedIds.length > 5 ? ` (+${failedIds.length - 5} more)` : '';
+    warnings.push(
+      `uniqueSharers scan failed on ${diag.sharersReadFailedCount} slang(s) [${previewIds}${suffix}]; existing cursors preserved and pass marked incomplete.`
+    );
+  }
+  return warnings;
+}
+
 interface ChallengeTemplate {
   type: DailyChallengeType;
   title: string;
@@ -497,4 +838,98 @@ export function formatIstTimestamp(isoDate: string): string {
   } catch {
     return date.toLocaleString();
   }
+}
+
+export function buildPublicXpProfileSeed(
+  uid: string,
+  username: string,
+  avatarUrl: string,
+  now: Date = new Date(),
+  isPublic = true
+) {
+  return {
+    uid,
+    username,
+    avatarUrl,
+    isPublic,
+    xp: 0,
+    level: 1,
+    unlockedLevels: [1],
+    defaultRole: 'Newbie',
+    customRoleTitle: '',
+    activeRoleTitle: 'Newbie',
+    customRoleUnlocked: false,
+    weeklyXp: 0,
+    weeklyPeriodKey: getIstWeekKey(now),
+    monthlyXp: 0,
+    monthlyPeriodKey: getIstMonthKey(now),
+    followersCount: 0,
+    lifetimeUniqueFollowers: 0,
+    followingCount: 0,
+  };
+}
+
+export function buildPrivateXpStateSeed(
+  uid: string,
+  opts?: {
+    lastLoginRewardDate?: string;
+    lastCelebratedLevel?: number;
+    countsReconciled?: boolean;
+  }
+) {
+  return {
+    uid,
+    lastLoginRewardDate: opts?.lastLoginRewardDate ?? '',
+    lastCelebratedLevel: opts?.lastCelebratedLevel ?? 1,
+    countsReconciled: opts?.countsReconciled ?? true,
+    lastFollowTargetUid: '',
+  };
+}
+
+export function resolveEffectivePrivateState(
+  xpState: XpPrivateState | null | undefined,
+  legacyProfile: Pick<
+    XpProfile,
+    'lastLoginRewardDate' | 'lastCelebratedLevel' | 'countsReconciled'
+  > | null | undefined
+): {
+  lastLoginRewardDate: string;
+  lastCelebratedLevel: number;
+  countsReconciled: boolean;
+} {
+  if (xpState) {
+    return {
+      lastLoginRewardDate: xpState.lastLoginRewardDate,
+      lastCelebratedLevel: xpState.lastCelebratedLevel,
+      countsReconciled: xpState.countsReconciled,
+    };
+  }
+  return {
+    lastLoginRewardDate: legacyProfile?.lastLoginRewardDate ?? '',
+    lastCelebratedLevel: legacyProfile?.lastCelebratedLevel ?? 0,
+    countsReconciled: Boolean(legacyProfile?.countsReconciled),
+  };
+}
+
+export function evaluateLevelUpCelebration(input: {
+  xpStateLoaded: boolean;
+  xpProfile: Pick<XpProfile, 'level' | 'xp'> | null | undefined;
+  lastCelebratedLevel: number;
+}): LevelUpCelebration | null {
+  if (!input.xpStateLoaded || !input.xpProfile) return null;
+  const { level, xp } = input.xpProfile;
+  const { lastCelebratedLevel } = input;
+  if (!level || !lastCelebratedLevel) return null;
+  if (level <= lastCelebratedLevel || level <= 1) return null;
+
+  const cfg = getRoleConfigForLevel(level);
+  return {
+    previousLevel: lastCelebratedLevel,
+    newLevel: level,
+    defaultRole: cfg.defaultRole,
+    requiredXp: cfg.requiredXp,
+    totalXp: xp,
+    unlockedCustomTitle:
+      lastCelebratedLevel < CUSTOM_ROLE_UNLOCK_LEVEL && level >= CUSTOM_ROLE_UNLOCK_LEVEL,
+  };
 }

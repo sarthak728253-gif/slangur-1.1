@@ -1,0 +1,240 @@
+{
+  "_comment": "Clearly identified synthetic local test dataset for offline Phase 3 migration dry-run verification. Never used against production.",
+  "datasetName": "synthetic-phase3-test-dataset-v1",
+  "profiles": {
+    "u_phase2_public": {
+      "uid": "u_phase2_public",
+      "username": "maya.wav",
+      "usernameLower": "maya.wav",
+      "bio": "Lexicon editor",
+      "avatarUrl": "",
+      "isPublic": true,
+      "createdAt": "2026-12-15T10:00:00.000Z",
+      "updatedAt": "2026-12-16T10:00:00.000Z"
+    },
+    "u_phase2_private": {
+      "uid": "u_phase2_private",
+      "username": "lowkey.curator",
+      "usernameLower": "lowkey.curator",
+      "bio": "Private account",
+      "avatarUrl": "",
+      "isPublic": false,
+      "createdAt": "2026-12-15T11:00:00.000Z",
+      "updatedAt": "2026-12-16T11:00:00.000Z"
+    },
+    "u_legacy_active_missing_all": {
+      "uid": "u_legacy_active_missing_all",
+      "username": "retro.slang",
+      "usernameLower": "retro.slang",
+      "bio": "OG contributor",
+      "avatarUrl": "https://example.com/a.png",
+      "isPublic": true,
+      "createdAt": "2026-11-01T10:00:00.000Z",
+      "updatedAt": "2026-12-10T10:00:00.000Z"
+    },
+    "u_legacy_inactive_zero_xp": {
+      "uid": "u_legacy_inactive_zero_xp",
+      "username": "quiet.reader",
+      "usernameLower": "quiet.reader",
+      "bio": "",
+      "avatarUrl": "",
+      "isPublic": false,
+      "createdAt": "2026-10-15T08:00:00.000Z",
+      "updatedAt": "2026-10-15T08:00:00.000Z"
+    },
+    "u_inactive_profile_only": {
+      "uid": "u_inactive_profile_only",
+      "username": "dormant.acct",
+      "usernameLower": "dormant.acct",
+      "bio": "Signed up once",
+      "avatarUrl": "",
+      "isPublic": true,
+      "createdAt": "2026-09-20T12:00:00.000Z",
+      "updatedAt": "2026-09-20T12:00:00.000Z"
+    },
+    "u_mismatched_visibility_and_private": {
+      "uid": "u_mismatched_visibility_and_private",
+      "username": "toggled.user",
+      "usernameLower": "toggled.user",
+      "bio": "Switched to private before backfill",
+      "avatarUrl": "",
+      "isPublic": false,
+      "createdAt": "2026-11-12T09:00:00.000Z",
+      "updatedAt": "2026-12-16T09:00:00.000Z"
+    },
+    "u_anomalous_celebrated_level": {
+      "uid": "u_anomalous_celebrated_level",
+      "username": "early.beta",
+      "usernameLower": "early.beta",
+      "bio": "Legacy edge case",
+      "avatarUrl": "",
+      "isPublic": true,
+      "createdAt": "2026-09-01T00:00:00.000Z",
+      "updatedAt": "2026-09-05T00:00:00.000Z"
+    }
+  },
+  "xpProfiles": {
+    "u_phase2_public": {
+      "uid": "u_phase2_public",
+      "username": "maya.wav",
+      "avatarUrl": "",
+      "isPublic": true,
+      "xp": 350,
+      "level": 3,
+      "unlockedLevels": [1, 2, 3],
+      "defaultRole": "Wordsmith",
+      "customRoleTitle": "",
+      "activeRoleTitle": "Wordsmith",
+      "customRoleUnlocked": false,
+      "weeklyXp": 75,
+      "weeklyPeriodKey": "2026-W51",
+      "monthlyXp": 200,
+      "monthlyPeriodKey": "2026-12",
+      "followersCount": 14,
+      "lifetimeUniqueFollowers": 16,
+      "followingCount": 5
+    },
+    "u_phase2_private": {
+      "uid": "u_phase2_private",
+      "username": "lowkey.curator",
+      "avatarUrl": "",
+      "isPublic": false,
+      "xp": 850,
+      "level": 4,
+      "unlockedLevels": [1, 2, 3, 4],
+      "defaultRole": "Culture Contributor",
+      "customRoleTitle": "Archive Ghost",
+      "activeRoleTitle": "Archive Ghost",
+      "customRoleUnlocked": true,
+      "weeklyXp": 50,
+      "weeklyPeriodKey": "2026-W51",
+      "monthlyXp": 120,
+      "monthlyPeriodKey": "2026-12",
+      "followersCount": 26,
+      "lifetimeUniqueFollowers": 29,
+      "followingCount": 3
+    },
+    "u_legacy_active_missing_all": {
+      "uid": "u_legacy_active_missing_all",
+      "username": "retro.slang",
+      "avatarUrl": "https://example.com/a.png",
+      "xp": 420,
+      "level": 3,
+      "unlockedLevels": [1, 2, 3],
+      "defaultRole": "Wordsmith",
+      "customRoleTitle": "",
+      "activeRoleTitle": "Wordsmith",
+      "customRoleUnlocked": false,
+      "weeklyXp": 25,
+      "weeklyPeriodKey": "2026-W50",
+      "monthlyXp": 95,
+      "monthlyPeriodKey": "2026-12",
+      "lastLoginRewardDate": "2026-12-16",
+      "lastCelebratedLevel": 3,
+      "countsReconciled": true,
+      "lastEventId": "publish_slg_legacy_1",
+      "followersCount": 15,
+      "lifetimeUniqueFollowers": 18,
+      "followingCount": 4
+    },
+    "u_legacy_inactive_zero_xp": {
+      "uid": "u_legacy_inactive_zero_xp",
+      "username": "quiet.reader",
+      "avatarUrl": "",
+      "xp": 0,
+      "level": 1,
+      "unlockedLevels": [1],
+      "defaultRole": "Newbie",
+      "customRoleTitle": "",
+      "activeRoleTitle": "Newbie",
+      "customRoleUnlocked": false,
+      "weeklyXp": 0,
+      "weeklyPeriodKey": "2026-W42",
+      "monthlyXp": 0,
+      "monthlyPeriodKey": "2026-10",
+      "followersCount": 0,
+      "lifetimeUniqueFollowers": 0,
+      "followingCount": 0
+    },
+    "u_mismatched_visibility_and_private": {
+      "uid": "u_mismatched_visibility_and_private",
+      "username": "toggled.user",
+      "avatarUrl": "",
+      "isPublic": true,
+      "xp": 920,
+      "level": 4,
+      "unlockedLevels": [1, 2, 3, 4],
+      "defaultRole": "Culture Contributor",
+      "customRoleTitle": "",
+      "activeRoleTitle": "Culture Contributor",
+      "customRoleUnlocked": true,
+      "weeklyXp": 40,
+      "weeklyPeriodKey": "2026-W51",
+      "monthlyXp": 110,
+      "monthlyPeriodKey": "2026-12",
+      "lastLoginRewardDate": "2026-12-10",
+      "lastCelebratedLevel": 2,
+      "countsReconciled": false,
+      "followersCount": 8,
+      "lifetimeUniqueFollowers": 9,
+      "followingCount": 7
+    },
+    "u_anomalous_celebrated_level": {
+      "uid": "u_anomalous_celebrated_level",
+      "username": "early.beta",
+      "avatarUrl": "",
+      "xp": 120,
+      "level": 2,
+      "unlockedLevels": [1, 2],
+      "defaultRole": "Slang Explorer",
+      "customRoleTitle": "",
+      "activeRoleTitle": "Slang Explorer",
+      "customRoleUnlocked": false,
+      "weeklyXp": 0,
+      "weeklyPeriodKey": "2026-W36",
+      "monthlyXp": 0,
+      "monthlyPeriodKey": "2026-09",
+      "lastCelebratedLevel": 5,
+      "followersCount": 1,
+      "lifetimeUniqueFollowers": 1,
+      "followingCount": 0
+    }
+  },
+  "xpStateMeta": {
+    "u_phase2_public": {
+      "uid": "u_phase2_public",
+      "lastLoginRewardDate": "2026-12-17",
+      "lastCelebratedLevel": 3,
+      "countsReconciled": true,
+      "lastFollowTargetUid": "u_phase2_private"
+    },
+    "u_phase2_private": {
+      "uid": "u_phase2_private",
+      "lastLoginRewardDate": "2026-12-16",
+      "lastCelebratedLevel": 4,
+      "countsReconciled": true,
+      "lastFollowTargetUid": ""
+    },
+    "u_mismatched_visibility_and_private": {
+      "uid": "u_mismatched_visibility_and_private",
+      "lastLoginRewardDate": "2026-12-17",
+      "lastCelebratedLevel": 4,
+      "countsReconciled": true,
+      "lastFollowTargetUid": ""
+    }
+  },
+  "xpAwardLocks": {
+    "u_phase2_public": {
+      "uid": "u_phase2_public",
+      "lastEventId": "daily_login_u_phase2_public_2026-12-17"
+    },
+    "u_phase2_private": {
+      "uid": "u_phase2_private",
+      "lastEventId": "daily_login_u_phase2_private_2026-12-16"
+    },
+    "u_mismatched_visibility_and_private": {
+      "uid": "u_mismatched_visibility_and_private",
+      "lastEventId": "daily_login_u_mismatched_visibility_and_private_2026-12-17"
+    }
+  }
+}

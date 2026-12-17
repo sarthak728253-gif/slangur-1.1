@@ -8,6 +8,7 @@ import {
 } from 'firebase/firestore';
 import { db } from './firebase';
 import {
+  buildPrivateXpStateSeed,
   buildUnlockedLevels,
   calculateLevelFromXp,
   computeUpdatedPeriodXp,
@@ -16,10 +17,11 @@ import {
   getIstMonthKey,
   getIstWeekKey,
   getRoleConfigForLevel,
+  makeXpNotificationIds,
   resolveActiveRoleTitle,
 } from './xpLogic';
 import { getSyncedNow } from './serverTime';
-import { XpActivityType, XpProfile } from '../types/xp';
+import { XpActivityType, XpPrivateState, XpProfile } from '../types/xp';
 
 function toIso(value: unknown): string {
   if (value instanceof Timestamp) {
@@ -48,6 +50,7 @@ export function parseXpProfileDoc(id: string, d: Record<string, unknown>): XpPro
     uid: typeof d.uid === 'string' && d.uid ? d.uid : id,
     username: typeof d.username === 'string' && d.username ? d.username : 'member',
     avatarUrl: typeof d.avatarUrl === 'string' && d.avatarUrl ? d.avatarUrl : null,
+    isPublic: typeof d.isPublic === 'boolean' ? d.isPublic : undefined,
     xp,
     level,
     unlockedLevels,
@@ -84,11 +87,27 @@ export function parseXpProfileDoc(id: string, d: Record<string, unknown>): XpPro
   };
 }
 
+export function parseXpPrivateStateDoc(id: string, d: Record<string, unknown>): XpPrivateState {
+  return {
+    uid: typeof d.uid === 'string' && d.uid ? d.uid : id,
+    lastLoginRewardDate: typeof d.lastLoginRewardDate === 'string' ? d.lastLoginRewardDate : '',
+    lastCelebratedLevel:
+      typeof d.lastCelebratedLevel === 'number'
+        ? Math.max(1, Math.min(7, Math.floor(d.lastCelebratedLevel)))
+        : 1,
+    countsReconciled: d.countsReconciled === true,
+    lastFollowTargetUid: typeof d.lastFollowTargetUid === 'string' ? d.lastFollowTargetUid : '',
+    createdAt: toIso(d.createdAt),
+    updatedAt: toIso(d.updatedAt),
+  };
+}
+
 export function buildInitialXpProfilePayload(
   uid: string,
   username: string,
   avatarUrl: string,
-  now: Date = getSyncedNow()
+  now: Date = getSyncedNow(),
+  _isPublic = true
 ) {
   return {
     uid,
@@ -122,13 +141,36 @@ export function buildLegacyFollowedXpProfilePayload(
   uid: string,
   username: string,
   avatarUrl: string,
-  now: Date = getSyncedNow()
+  now: Date = getSyncedNow(),
+  isPublic = true
 ) {
   return {
-    ...buildInitialXpProfilePayload(uid, username, avatarUrl, now),
+    ...buildInitialXpProfilePayload(uid, username, avatarUrl, now, isPublic),
     followersCount: 1,
     lifetimeUniqueFollowers: 1,
-    countsReconciled: false,
+  };
+}
+
+export function buildInitialXpPrivateStatePayload(
+  uid: string,
+  opts?: {
+    lastLoginRewardDate?: string;
+    lastCelebratedLevel?: number;
+    countsReconciled?: boolean;
+  }
+) {
+  return {
+    ...buildPrivateXpStateSeed(uid, opts),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+export function buildInitialXpAwardLockPayload(uid: string, lastEventId = '') {
+  return {
+    uid,
+    lastEventId,
+    updatedAt: serverTimestamp(),
   };
 }
 
@@ -142,7 +184,8 @@ export async function ensureXpProfileExists(
   uid: string,
   username: string,
   avatarUrl: string | null | undefined,
-  now: Date = getSyncedNow()
+  now: Date = getSyncedNow(),
+  isPublic = true
 ): Promise<XpProfile | null> {
   const ref = doc(db, 'xpProfiles', uid);
   const snap = await getDoc(ref);
@@ -151,15 +194,50 @@ export async function ensureXpProfileExists(
   }
 
   const safeAvatar = avatarUrl?.trim() || '';
-  await setDoc(ref, buildInitialXpProfilePayload(uid, username, safeAvatar, now));
+  await setDoc(ref, buildInitialXpProfilePayload(uid, username, safeAvatar, now, isPublic));
   const created = await getDoc(ref);
   if (!created.exists()) return null;
   return parseXpProfileDoc(created.id, created.data() as Record<string, unknown>);
 }
 
+export async function ensureXpPrivateStateExists(uid: string): Promise<XpPrivateState | null> {
+  const stateRef = doc(db, 'profiles', uid, 'xpState', 'meta');
+  const stateSnap = await getDoc(stateRef);
+  if (stateSnap.exists()) {
+    return parseXpPrivateStateDoc(stateSnap.id, stateSnap.data() as Record<string, unknown>);
+  }
+
+  const xpSnap = await getDoc(doc(db, 'xpProfiles', uid));
+  if (!xpSnap.exists()) return null;
+  const rawXp = xpSnap.data() as Record<string, unknown>;
+
+  const lastLoginRewardDate =
+    typeof rawXp.lastLoginRewardDate === 'string' ? rawXp.lastLoginRewardDate : '';
+  const level = calculateLevelFromXp(typeof rawXp.xp === 'number' ? rawXp.xp : 0);
+  const lastCelebratedLevel =
+    typeof rawXp.lastCelebratedLevel === 'number'
+      ? Math.max(1, Math.min(level, Math.floor(rawXp.lastCelebratedLevel)))
+      : 1;
+  const countsReconciled = rawXp.countsReconciled === true;
+
+  await setDoc(
+    stateRef,
+    buildInitialXpPrivateStatePayload(uid, {
+      lastLoginRewardDate,
+      lastCelebratedLevel,
+      countsReconciled,
+    })
+  );
+
+  const created = await getDoc(stateRef);
+  if (!created.exists()) return null;
+  return parseXpPrivateStateDoc(created.id, created.data() as Record<string, unknown>);
+}
+
 export interface StageXpAwardOptions {
   targetProfile: XpProfile;
   actorUid: string;
+  sharerUid?: string;
   eventId: string;
   type: XpActivityType;
   amount: number;
@@ -182,7 +260,7 @@ export function stageXpAwardOnBatch(
   const updated = computeUpdatedPeriodXp(opts.targetProfile, opts.amount, now);
 
   // 1. Immutable deterministic event record
-  batch.set(doc(db, 'xpEvents', opts.eventId), {
+  const eventPayload: Record<string, unknown> = {
     eventId: opts.eventId,
     targetUid: opts.targetProfile.uid,
     actorUid: opts.actorUid,
@@ -191,10 +269,11 @@ export function stageXpAwardOnBatch(
     referenceId: opts.referenceId,
     istDate,
     createdAt: serverTimestamp(),
-  });
+  };
+  batch.set(doc(db, 'xpEvents', opts.eventId), eventPayload);
 
-  // 2. Atomic XP profile progression & IST leaderboard period counters
-  batch.update(doc(db, 'xpProfiles', opts.targetProfile.uid), {
+  // 2. Atomic XP profile progression, IST leaderboard period counters, and legacy lock field
+  const xpProfileUpdate: Record<string, unknown> = {
     xp: updated.xp,
     level: updated.level,
     unlockedLevels: updated.unlockedLevels,
@@ -205,13 +284,15 @@ export function stageXpAwardOnBatch(
     weeklyPeriodKey: updated.weeklyPeriodKey,
     monthlyXp: updated.monthlyXp,
     monthlyPeriodKey: updated.monthlyPeriodKey,
-    lastLoginRewardDate:
-      opts.type === 'daily_login' ? istDate : opts.targetProfile.lastLoginRewardDate,
     lastEventId: opts.eventId,
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (opts.type === 'daily_login') {
+    xpProfileUpdate.lastLoginRewardDate = istDate;
+  }
+  batch.update(doc(db, 'xpProfiles', opts.targetProfile.uid), xpProfileUpdate);
 
-  // 3. Immutable user XP history transaction
+  // 5. Immutable user XP history transaction
   batch.set(doc(db, 'xpTransactions', opts.eventId), {
     uid: opts.targetProfile.uid,
     eventId: opts.eventId,
@@ -222,10 +303,11 @@ export function stageXpAwardOnBatch(
     createdAt: serverTimestamp(),
   });
 
-  // 4. In-app XP or milestone notification (skip noisy low-value repeated events when desired)
+  // 6. In-app XP or milestone notification (skip noisy low-value repeated events when desired)
+  const { xpNotifId, levelUpNotifId, customRoleNotifId } = makeXpNotificationIds(opts.eventId);
+
   if (!opts.skipXpNotification && opts.notificationMessage) {
-    const notifId = `ntf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    batch.set(doc(db, 'notifications', notifId), {
+    batch.set(doc(db, 'notifications', xpNotifId), {
       uid: opts.targetProfile.uid,
       kind: opts.notificationKind ?? 'xp',
       title: (opts.notificationTitle ?? `+${opts.amount} XP Earned`).slice(0, 80),
@@ -238,11 +320,10 @@ export function stageXpAwardOnBatch(
     });
   }
 
-  // 5. Level-up notification (+ special Level 4 custom role title unlock notification)
+  // 7. Level-up notification (+ special Level 4 custom role title unlock notification)
   if (updated.level > opts.targetProfile.level) {
     const newRoleCfg = getRoleConfigForLevel(updated.level);
-    const lvlNotifId = `ntf_lvl_${opts.targetProfile.uid}_${updated.level}_${Date.now().toString(36)}`;
-    batch.set(doc(db, 'notifications', lvlNotifId), {
+    batch.set(doc(db, 'notifications', levelUpNotifId), {
       uid: opts.targetProfile.uid,
       kind: 'level_up',
       title: `Level ${updated.level} Unlocked — ${newRoleCfg.defaultRole}`,
@@ -258,8 +339,7 @@ export function stageXpAwardOnBatch(
       opts.targetProfile.level < CUSTOM_ROLE_UNLOCK_LEVEL &&
       updated.level >= CUSTOM_ROLE_UNLOCK_LEVEL
     ) {
-      const unlockNotifId = `ntf_role_${opts.targetProfile.uid}_${Date.now().toString(36)}`;
-      batch.set(doc(db, 'notifications', unlockNotifId), {
+      batch.set(doc(db, 'notifications', customRoleNotifId), {
         uid: opts.targetProfile.uid,
         kind: 'custom_role_unlock',
         title: 'Custom Role Title Unlocked!',

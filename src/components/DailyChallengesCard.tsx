@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, CheckCircle2, Flame, RefreshCw } from 'lucide-react';
 import { useXp } from '../context/XpContext';
@@ -15,6 +15,10 @@ export function DailyChallengesCard() {
   } = useXp();
   const [claimingType, setClaimingType] = useState<DailyChallengeType | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    void refreshDailyChallenges();
+  }, [refreshDailyChallenges]);
 
   const handleClaim = async (type: DailyChallengeType, title: string) => {
     if (claimingType) return;

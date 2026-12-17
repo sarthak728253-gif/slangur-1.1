@@ -295,6 +295,10 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "username": { "type": "string", "minLength": 3, "maxLength": 24 },
         "avatarUrl": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Mirrors /profiles/{userId}.isPublic for public leaderboard exclusion of private accounts."
+        },
         "xp": { "type": "integer", "minimum": 0 },
         "level": { "type": "integer", "minimum": 1, "maximum": 7 },
         "unlockedLevels": { "type": "array", "items": { "type": "integer" } },
@@ -317,11 +321,11 @@
         "lastFollowTargetUid": {
           "type": "string",
           "maxLength": 128,
-          "description": "Referenced target or witness UID for atomic follow/unfollow or one-time count reconciliation."
+          "description": "Legacy transitional field; canonical copy lives in /profiles/{userId}/xpState/meta."
         },
         "countsReconciled": {
           "type": "boolean",
-          "description": "Indicates legacy follower/following counts have been reconciled against active subcollection edges."
+          "description": "Legacy transitional field; canonical copy lives in /profiles/{userId}/xpState/meta."
         },
         "lastCelebratedLevel": { "type": "integer", "minimum": 1, "maximum": 7 },
         "lastEventId": { "type": "string", "maxLength": 128 },
@@ -343,14 +347,56 @@
         "weeklyPeriodKey",
         "monthlyXp",
         "monthlyPeriodKey",
-        "lastLoginRewardDate",
         "followersCount",
         "lifetimeUniqueFollowers",
-        "lastCelebratedLevel",
-        "lastEventId",
         "createdAt",
         "updatedAt"
       ]
+    },
+    "XpPrivateState": {
+      "title": "XpPrivateState",
+      "description": "Owner-only private XP bookkeeping state (/profiles/{userId}/xpState/meta).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lastLoginRewardDate": { "type": "string", "maxLength": 10 },
+        "lastCelebratedLevel": { "type": "integer", "minimum": 1, "maximum": 7 },
+        "countsReconciled": { "type": "boolean" },
+        "lastFollowTargetUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "lastLoginRewardDate",
+        "lastCelebratedLevel",
+        "countsReconciled",
+        "lastFollowTargetUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "XpAwardLock": {
+      "title": "XpAwardLock",
+      "description": "Write-only atomic event witness preventing duplicate or unlinked XP/notification writes.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lastEventId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "lastEventId", "updatedAt"]
+    },
+    "UniqueSharerRecord": {
+      "title": "UniqueSharerRecord",
+      "description": "Permanent immutable marker recording a unique non-owner user who shared a cloud slang entry.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "slangId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "slangId", "createdAt"]
     },
     "XpEvent": {
       "title": "XpEvent",
@@ -360,6 +406,7 @@
         "eventId": { "type": "string", "minLength": 3, "maxLength": 128 },
         "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sharerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "type": {
           "type": "string",
           "enum": [
@@ -527,6 +574,10 @@
       "schema": { "$ref": "#/entities/FeedSeenState" },
       "description": "Owner-scoped bounded seen-slang history (stateId='seen') synced without mutating slang docs."
     },
+    "/profiles/{userId}/xpState/{docId}": {
+      "schema": { "$ref": "#/entities/XpPrivateState" },
+      "description": "Owner-only private XP bookkeeping document (docId='meta')."
+    },
     "/usernames/{usernameLower}": {
       "schema": { "$ref": "#/entities/UsernameClaim" },
       "description": "Uniqueness registry enforcing one owner per lowercase username."
@@ -539,9 +590,17 @@
       "schema": { "$ref": "#/entities/UniqueRaiserRecord" },
       "description": "Permanent immutable unique-raiser markers preventing raise/unraise farming for the 10-raise milestone."
     },
+    "/slang/{slangId}/uniqueSharers/{sharerUid}": {
+      "schema": { "$ref": "#/entities/UniqueSharerRecord" },
+      "description": "Permanent immutable unique-sharer markers allowing verified creator self-claim for private creators."
+    },
     "/xpProfiles/{userId}": {
       "schema": { "$ref": "#/entities/XpProfile" },
       "description": "Publicly readable XP progression, level, role title, and IST weekly/monthly/all-time leaderboard counters."
+    },
+    "/xpAwardLocks/{userId}": {
+      "schema": { "$ref": "#/entities/XpAwardLock" },
+      "description": "Write-only atomic XP event witness collection (never readable by clients)."
     },
     "/xpEvents/{eventId}": {
       "schema": { "$ref": "#/entities/XpEvent" },

@@ -84,7 +84,8 @@ function mapCloudSlangDoc(snap: QueryDocumentSnapshot<DocumentData>): SlangEntry
  * - Smoothly merges paginated inaugural editorial entries after cloud pages finish.
  */
 export function useInfiniteFeed(activeTab: FeedTab, seenSet: ReadonlySet<string>) {
-  const { cloudEntries, currentUserVotes, followingUids, feedVersion } = useSlang();
+  const { cloudEntries, currentUserVotes, followingUids, feedVersion, registerCloudEntries } =
+    useSlang();
 
   const [tabs, setTabs] = useState<Record<FeedTab, TabFeedState>>(() => ({
     'for-you': createInitialTabState(seenSet),
@@ -104,116 +105,148 @@ export function useInfiniteFeed(activeTab: FeedTab, seenSet: ReadonlySet<string>
     latest: false,
   });
 
+  // Reuse the initial latest-cloud page when switching between tabs unless refreshed
+  const initialPageCacheRef = useRef<{
+    items: SlangEntry[];
+    lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+    cloudExhausted: boolean;
+  } | null>(null);
+
+  const autoFillRoundsRef = useRef(0);
   const lastFeedVersionRef = useRef(feedVersion);
 
-  const fetchNextPage = useCallback(async (tab: FeedTab, isRefresh = false) => {
-    if (inFlightRef.current[tab]) return;
-    const current = tabsRef.current[tab];
+  const fetchNextPage = useCallback(
+    async (tab: FeedTab, isRefresh = false) => {
+      if (inFlightRef.current[tab]) return;
+      const current = tabsRef.current[tab];
 
-    const hasMoreEditorial = current.editorialOffset < SEED_SLANG_ENTRIES.length;
-    if (!isRefresh && current.initialized && current.cloudExhausted && !hasMoreEditorial) {
-      return;
-    }
-
-    inFlightRef.current[tab] = true;
-
-    const nextSeed = isRefresh
-      ? `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
-      : current.sessionSeed;
-    const nextSeenSnapshot = isRefresh || !current.initialized
-      ? new Set(seenSetRef.current)
-      : current.seenSnapshot;
-
-    setTabs((prev) => ({
-      ...prev,
-      [tab]: {
-        ...prev[tab],
-        loadingInitial: isRefresh || !prev[tab].initialized,
-        loadingMore: !isRefresh && prev[tab].initialized,
-        error: null,
-        sessionSeed: nextSeed,
-        seenSnapshot: nextSeenSnapshot,
-      },
-    }));
-
-    try {
-      let nextCloudItems: SlangEntry[] = [];
-      let nextLastDoc = isRefresh ? null : current.lastCloudDoc;
-      let nextCloudExhausted = isRefresh ? false : current.cloudExhausted;
-      let nextEditorialOffset = isRefresh ? 0 : current.editorialOffset;
-
-      if (!nextCloudExhausted) {
-        const baseConstraints = [
-          orderBy('createdAt', 'desc'),
-          limit(FEED_PAGE_SIZE),
-        ];
-        const q = nextLastDoc
-          ? query(collection(db, 'slang'), ...baseConstraints, startAfter(nextLastDoc))
-          : query(collection(db, 'slang'), ...baseConstraints);
-
-        const snap = await getDocs(q);
-        nextCloudItems = snap.docs.map(mapCloudSlangDoc);
-        nextLastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : nextLastDoc;
-        if (snap.docs.length < FEED_PAGE_SIZE) {
-          nextCloudExhausted = true;
-        }
+      const hasMoreEditorial = current.editorialOffset < SEED_SLANG_ENTRIES.length;
+      if (!isRefresh && current.initialized && current.cloudExhausted && !hasMoreEditorial) {
+        return;
       }
 
-      // Fill remainder of page with paginated inaugural editorial archive entries once cloud pages finish
-      const neededEditorial = Math.max(0, FEED_PAGE_SIZE - nextCloudItems.length);
-      let nextEditorialItems: SlangEntry[] = [];
-      if (nextCloudExhausted && neededEditorial > 0 && nextEditorialOffset < SEED_SLANG_ENTRIES.length) {
-        const slice = SEED_SLANG_ENTRIES.slice(
-          nextEditorialOffset,
-          nextEditorialOffset + neededEditorial
-        );
-        nextEditorialItems = slice.map((seed) => ({ ...seed, isCloud: false }));
-        nextEditorialOffset += slice.length;
+      if (isRefresh) {
+        initialPageCacheRef.current = null;
+        autoFillRoundsRef.current = 0;
       }
 
-      const combinedBatch = [...nextCloudItems, ...nextEditorialItems];
+      inFlightRef.current[tab] = true;
 
-      setTabs((prev) => {
-        const base = isRefresh ? [] : prev[tab].rawItems;
-        const existingCloudSlugs = new Set(
-          [...base, ...nextCloudItems]
-            .filter((e) => e.isCloud)
-            .map((e) => e.slug.toLowerCase())
-        );
-        const filteredBatch = combinedBatch.filter(
-          (item) => item.isCloud || !existingCloudSlugs.has(item.slug.toLowerCase())
-        );
-        const merged = mergeUniqueEntries(base, filteredBatch);
+      const nextSeed = isRefresh
+        ? `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+        : current.sessionSeed;
+      const nextSeenSnapshot =
+        isRefresh || !current.initialized ? new Set(seenSetRef.current) : current.seenSnapshot;
 
-        return {
-          ...prev,
-          [tab]: {
-            ...prev[tab],
-            rawItems: merged,
-            lastCloudDoc: nextLastDoc,
-            cloudExhausted: nextCloudExhausted,
-            editorialOffset: nextEditorialOffset,
-            initialized: true,
-            loadingInitial: false,
-            loadingMore: false,
-            error: null,
-          },
-        };
-      });
-    } catch {
       setTabs((prev) => ({
         ...prev,
         [tab]: {
           ...prev[tab],
-          loadingInitial: false,
-          loadingMore: false,
-          error: 'Could not load more slangs right now. Check your connection and try again.',
+          loadingInitial: isRefresh || !prev[tab].initialized,
+          loadingMore: !isRefresh && prev[tab].initialized,
+          error: null,
+          sessionSeed: nextSeed,
+          seenSnapshot: nextSeenSnapshot,
         },
       }));
-    } finally {
-      inFlightRef.current[tab] = false;
-    }
-  }, []);
+
+      try {
+        let nextCloudItems: SlangEntry[] = [];
+        let nextLastDoc = isRefresh ? null : current.lastCloudDoc;
+        let nextCloudExhausted = isRefresh ? false : current.cloudExhausted;
+        let nextEditorialOffset = isRefresh ? 0 : current.editorialOffset;
+
+        if (!nextCloudExhausted) {
+          if (!nextLastDoc && initialPageCacheRef.current) {
+            nextCloudItems = initialPageCacheRef.current.items;
+            nextLastDoc = initialPageCacheRef.current.lastDoc;
+            nextCloudExhausted = initialPageCacheRef.current.cloudExhausted;
+          } else {
+            const baseConstraints = [
+              orderBy('createdAt', 'desc'),
+              limit(FEED_PAGE_SIZE),
+            ];
+            const q = nextLastDoc
+              ? query(collection(db, 'slang'), ...baseConstraints, startAfter(nextLastDoc))
+              : query(collection(db, 'slang'), ...baseConstraints);
+
+            const snap = await getDocs(q);
+            nextCloudItems = snap.docs.map(mapCloudSlangDoc);
+            const isFirstPage = !nextLastDoc;
+            nextLastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : nextLastDoc;
+            if (snap.docs.length < FEED_PAGE_SIZE) {
+              nextCloudExhausted = true;
+            }
+            if (isFirstPage) {
+              initialPageCacheRef.current = {
+                items: nextCloudItems,
+                lastDoc: nextLastDoc,
+                cloudExhausted: nextCloudExhausted,
+              };
+            }
+            if (nextCloudItems.length > 0) {
+              registerCloudEntries(nextCloudItems);
+            }
+          }
+        }
+
+        // Fill remainder of page with paginated inaugural editorial archive entries once cloud pages finish
+        const neededEditorial = Math.max(0, FEED_PAGE_SIZE - nextCloudItems.length);
+        let nextEditorialItems: SlangEntry[] = [];
+        if (nextCloudExhausted && neededEditorial > 0 && nextEditorialOffset < SEED_SLANG_ENTRIES.length) {
+          const slice = SEED_SLANG_ENTRIES.slice(
+            nextEditorialOffset,
+            nextEditorialOffset + neededEditorial
+          );
+          nextEditorialItems = slice.map((seed) => ({ ...seed, isCloud: false }));
+          nextEditorialOffset += slice.length;
+        }
+
+        const combinedBatch = [...nextCloudItems, ...nextEditorialItems];
+
+        setTabs((prev) => {
+          const base = isRefresh ? [] : prev[tab].rawItems;
+          const existingCloudSlugs = new Set(
+            [...base, ...nextCloudItems]
+              .filter((e) => e.isCloud)
+              .map((e) => e.slug.toLowerCase())
+          );
+          const filteredBatch = combinedBatch.filter(
+            (item) => item.isCloud || !existingCloudSlugs.has(item.slug.toLowerCase())
+          );
+          const merged = mergeUniqueEntries(base, filteredBatch);
+
+          return {
+            ...prev,
+            [tab]: {
+              ...prev[tab],
+              rawItems: merged,
+              lastCloudDoc: nextLastDoc,
+              cloudExhausted: nextCloudExhausted,
+              editorialOffset: nextEditorialOffset,
+              initialized: true,
+              loadingInitial: false,
+              loadingMore: false,
+              error: null,
+            },
+          };
+        });
+      } catch {
+        setTabs((prev) => ({
+          ...prev,
+          [tab]: {
+            ...prev[tab],
+            loadingInitial: false,
+            loadingMore: false,
+            error: 'Could not load more slangs right now. Check your connection and try again.',
+          },
+        }));
+      } finally {
+        inFlightRef.current[tab] = false;
+      }
+    },
+    [registerCloudEntries]
+  );
 
   // Load initial page whenever user switches to an uninitialized tab
   useEffect(() => {
@@ -276,7 +309,7 @@ export function useInfiniteFeed(activeTab: FeedTab, seenSet: ReadonlySet<string>
     return { unseenItems: unseen, seenRecapItems: seen };
   }, [activeTab, rankedItems, currentTabState.seenSnapshot, hasMore]);
 
-  // If For You filtered out almost everything on the current page and more pages exist, auto-load next page
+  // If For You filtered out almost everything on the current page, auto-load at most 1 extra page
   useEffect(() => {
     if (
       activeTab === 'for-you' &&
@@ -285,8 +318,10 @@ export function useInfiniteFeed(activeTab: FeedTab, seenSet: ReadonlySet<string>
       !currentTabState.loadingMore &&
       !currentTabState.error &&
       hasMore &&
-      unseenItems.length < 3
+      unseenItems.length < 3 &&
+      autoFillRoundsRef.current < 1
     ) {
+      autoFillRoundsRef.current += 1;
       void fetchNextPage('for-you', false);
     }
   }, [

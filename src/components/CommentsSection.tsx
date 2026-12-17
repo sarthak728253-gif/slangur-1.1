@@ -29,7 +29,7 @@ export function CommentsSection({ entry }: CommentsSectionProps) {
     postComment,
     deleteComment,
   } = useSlang();
-  const { getXpProfileByUid, getXpProfileByUsername } = useXp();
+  const { getXpProfileByUid, getXpProfileByUsername, ensureXpProfilesLoaded } = useXp();
 
   const [rawComments, setRawComments] = useState<CommentRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -87,6 +87,14 @@ export function CommentsSection({ entry }: CommentsSectionProps) {
     );
     return unsub;
   }, [entry.id, entry.slug, entry.term]);
+
+  useEffect(() => {
+    if (rawComments.length === 0) return;
+    const uids = Array.from(new Set(rawComments.map((c) => c.authorUid).filter(Boolean)));
+    if (uids.length > 0) {
+      void ensureXpProfilesLoaded(uids);
+    }
+  }, [rawComments, ensureXpProfilesLoaded]);
 
   const threads = useMemo(() => organizeCommentThreads(rawComments), [rawComments]);
   const totalCount = rawComments.length;

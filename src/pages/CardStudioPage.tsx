@@ -80,13 +80,44 @@ function loadSavedSnapshot(slug: string): StudioSnapshot | null {
 export function CardStudioPage() {
   const { slug } = useParams();
   const navigate = useNavigate();
-  const { entries, currentUser, getSlangBySlug } = useSlang();
+  const {
+    entries,
+    currentUser,
+    getSlangBySlug,
+    resolveSlangBySlug,
+    ensureSlangArchiveLoaded,
+  } = useSlang();
+
+  const cachedSlugEntry = slug ? getSlangBySlug(slug) : undefined;
+  const [resolvingSlug, setResolvingSlug] = useState(Boolean(slug && !cachedSlugEntry));
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!slug) {
+      setResolvingSlug(false);
+      void ensureSlangArchiveLoaded();
+      return;
+    }
+    if (cachedSlugEntry) {
+      setResolvingSlug(false);
+      return;
+    }
+    setResolvingSlug(true);
+    void resolveSlangBySlug(slug).finally(() => {
+      if (!cancelled) {
+        setResolvingSlug(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [slug, cachedSlugEntry, resolveSlangBySlug, ensureSlangArchiveLoaded]);
 
   // Resolve the active slang entry: route slug -> user's newest slang -> top trending entry
   const activeEntry = useMemo(() => {
     if (slug) {
-      const match = getSlangBySlug(slug);
-      if (match) return match;
+      if (cachedSlugEntry) return cachedSlugEntry;
+      if (resolvingSlug) return null;
     }
     if (currentUser) {
       const own = entries.find(
@@ -95,7 +126,7 @@ export function CardStudioPage() {
       if (own) return own;
     }
     return entries[0] ?? null;
-  }, [slug, getSlangBySlug, currentUser, entries]);
+  }, [slug, cachedSlugEntry, resolvingSlug, currentUser, entries]);
 
   const activeSlug = activeEntry?.slug ?? slug ?? 'default';
 
@@ -350,6 +381,16 @@ export function CardStudioPage() {
     }
   };
 
+  if (!activeEntry && resolvingSlug) {
+    return (
+      <div className="min-h-[70vh] flex items-center justify-center px-4 py-16">
+        <p className="font-display text-2xl text-[#080808] dark:text-[#F1F56A]">
+          LOADING CARD STUDIO...
+        </p>
+      </div>
+    );
+  }
+
   if (!activeEntry) {
     return (
       <div className="min-h-[70vh] flex items-center justify-center px-4 py-16">
@@ -466,13 +507,18 @@ export function CardStudioPage() {
               <input
                 type="search"
                 value={slangSearch}
-                onChange={(e) => setSlangSearch(e.target.value)}
+                onFocus={() => void ensureSlangArchiveLoaded()}
+                onChange={(e) => {
+                  setSlangSearch(e.target.value);
+                  void ensureSlangArchiveLoaded();
+                }}
                 placeholder="Filter slangs..."
                 className="w-full border border-[#080808]/25 dark:border-[#F8F7EF]/20 bg-[#F8F7EF] dark:bg-[#101010] px-2.5 py-1.5 text-xs text-[#080808] dark:text-[#F8F7EF] focus:outline-none focus:border-[#080808] dark:focus:border-[#F1F56A]"
               />
               <select
                 id="studio-slang-select-desktop"
                 value={activeEntry.slug}
+                onFocus={() => void ensureSlangArchiveLoaded()}
                 onChange={(e) => navigate(`/studio/${e.target.value}`)}
                 className="w-full border-2 border-[#080808]/35 dark:border-[#F8F7EF]/25 bg-[#F8F7EF] dark:bg-[#101010] px-2.5 py-2 text-xs font-bold text-[#080808] dark:text-[#F8F7EF]"
               >
@@ -503,7 +549,7 @@ export function CardStudioPage() {
           </aside>
 
           {/* CENTER STAGE: Format Switcher + Large Live Canvas Preview + Download / Share */}
-          <section className="xl:col-span-5 flex flex-col items-center space-y-5">
+          <section className="xl:col-span-5 min-w-0 flex flex-col items-center space-y-5">
             {/* Mobile Slang Picker */}
             <div className="w-full xl:hidden flex items-center gap-2">
               <label htmlFor="studio-slang-select-mobile" className="sr-only">
@@ -512,6 +558,7 @@ export function CardStudioPage() {
               <select
                 id="studio-slang-select-mobile"
                 value={activeEntry.slug}
+                onFocus={() => void ensureSlangArchiveLoaded()}
                 onChange={(e) => navigate(`/studio/${e.target.value}`)}
                 className="flex-1 border-2 border-[#080808] dark:border-[#F8F7EF]/30 bg-[#FFFFFF] dark:bg-[#1C1C1C] px-3 py-2 text-xs font-bold text-[#080808] dark:text-[#F8F7EF]"
               >
@@ -607,7 +654,7 @@ export function CardStudioPage() {
             )}
 
             {/* Primary Download PNG & Share Actions */}
-            <div className="w-full max-w-[470px] flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <div className="w-full max-w-[470px] flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
               <Button
                 type="button"
                 variant="primary"
@@ -615,10 +662,14 @@ export function CardStudioPage() {
                 disabled={exporting || !validation.valid}
                 onClick={() => void handleDownloadPng()}
                 data-testid="studio-download-png-btn"
-                className="flex-1"
+                className="flex-1 min-w-0 !px-3 sm:!px-3.5 !text-xs sm:!text-[13px]"
               >
-                <Download className="h-4 w-4" />
-                {exporting ? 'RENDERING PNG...' : `DOWNLOAD PNG (${activeFormatMeta.width}×${activeFormatMeta.height})`}
+                <Download className="h-4 w-4 shrink-0" />
+                <span className="truncate">
+                  {exporting
+                    ? 'RENDERING PNG...'
+                    : `DOWNLOAD PNG (${activeFormatMeta.width}×${activeFormatMeta.height})`}
+                </span>
               </Button>
 
               <Button
@@ -628,9 +679,10 @@ export function CardStudioPage() {
                 disabled={exporting || !validation.valid}
                 onClick={() => void handleSharePng()}
                 data-testid="studio-share-png-btn"
+                className="!px-3.5 sm:!px-4 !text-xs sm:!text-[13px] shrink-0"
               >
-                <Share2 className="h-4 w-4" />
-                Share
+                <Share2 className="h-4 w-4 shrink-0" />
+                <span>Share</span>
               </Button>
             </div>
 

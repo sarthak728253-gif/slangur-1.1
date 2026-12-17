@@ -11,13 +11,17 @@ interface QuickSearchModalProps {
 }
 
 export function QuickSearchModal({ open, onClose }: QuickSearchModalProps) {
-  const { entries } = useSlang();
+  const { entries, ensureSlangArchiveLoaded } = useSlang();
   const [quickQuery, setQuickQuery] = useState('');
   const navigate = useNavigate();
 
   useEffect(() => {
-    if (!open) setQuickQuery('');
-  }, [open]);
+    if (open) {
+      void ensureSlangArchiveLoaded();
+    } else {
+      setQuickQuery('');
+    }
+  }, [open, ensureSlangArchiveLoaded]);
 
   const quickResults = quickQuery.trim()
     ? filterAndSortSlang(entries, { query: quickQuery, sort: 'trending' }).slice(0, 6)

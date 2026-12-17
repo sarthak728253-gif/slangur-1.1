@@ -38,6 +38,7 @@ export interface XpProfile {
   uid: string;
   username: string;
   avatarUrl: string | null;
+  isPublic?: boolean;
   xp: number;
   level: number;
   unlockedLevels: number[];
@@ -55,6 +56,16 @@ export interface XpProfile {
   followingCount: number;
   countsReconciled?: boolean;
   lastCelebratedLevel: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface XpPrivateState {
+  uid: string;
+  lastLoginRewardDate: string;
+  lastCelebratedLevel: number;
+  countsReconciled: boolean;
+  lastFollowTargetUid: string;
   createdAt: string;
   updatedAt: string;
 }

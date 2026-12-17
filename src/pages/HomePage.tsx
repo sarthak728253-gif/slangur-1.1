@@ -77,7 +77,13 @@ function FeedCardSkeleton() {
 
 export function HomePage() {
   const { firebaseUser, currentUser, openAuthModal } = useSlang();
-  const { xpProfilesByUid, ownXpProfile, dailyChallenges } = useXp();
+  const {
+    topCreators,
+    loadTopCreators,
+    ensureXpProfilesLoaded,
+    ownXpProfile,
+    dailyChallenges,
+  } = useXp();
 
   const [activeTab, setActiveTab] = useState<FeedTab>(DEFAULT_FEED_TAB);
   const [commentDrawerEntry, setCommentDrawerEntry] = useState<SlangEntry | null>(null);
@@ -99,6 +105,36 @@ export function HomePage() {
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
 
+  // Load bounded top 5 creators only when desktop discovery rail is visible (>= 1280px)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(min-width: 1280px)');
+    if (mq.matches) {
+      void loadTopCreators(5);
+    }
+    const handleMediaChange = (e: MediaQueryListEvent) => {
+      if (e.matches) {
+        void loadTopCreators(5);
+      }
+    };
+    mq.addEventListener('change', handleMediaChange);
+    return () => mq.removeEventListener('change', handleMediaChange);
+  }, [loadTopCreators]);
+
+  // Batch-load XP profiles only for visible feed card creators
+  useEffect(() => {
+    const uids = new Set<string>();
+    items.forEach((item) => {
+      if (item.creatorUid) uids.add(item.creatorUid);
+    });
+    seenRecapItems.forEach((item) => {
+      if (item.creatorUid) uids.add(item.creatorUid);
+    });
+    if (uids.size > 0) {
+      void ensureXpProfilesLoaded(Array.from(uids));
+    }
+  }, [items, seenRecapItems, ensureXpProfilesLoaded]);
+
   // Automatic cursor-paginated infinite scroll via IntersectionObserver
   useEffect(() => {
     const node = sentinelRef.current;
@@ -117,13 +153,6 @@ export function HomePage() {
     observer.observe(node);
     return () => observer.disconnect();
   }, [hasMore, loadingInitial, loadingMore, error, loadMore, activeTab, totalLoadedCount]);
-
-  // Top 5 creators preview for desktop right discovery rail
-  const topCreators = useMemo(() => {
-    return Object.values(xpProfilesByUid)
-      .sort((a, b) => b.xp - a.xp)
-      .slice(0, 5);
-  }, [xpProfilesByUid]);
 
   const unclaimedChallengeCount = useMemo(
     () => dailyChallenges.filter((c) => !c.claimed).length,

@@ -1,19 +1,33 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  advanceSelfClaimCheckpoint,
+  buildPrivateXpStateSeed,
+  buildPublicXpProfileSeed,
   calculateLevelFromXp,
+  collectSelfClaimCandidates,
   computeUpdatedPeriodXp,
+  createEmptySelfClaimCheckpoint,
   CUSTOM_ROLE_UNLOCK_LEVEL,
+  evaluateLevelUpCelebration,
   FOLLOWER_MILESTONES,
+  formatSelfClaimTruncationWarnings,
+  getCrossedFollowerMilestone,
   getDailyChallengesForDate,
+  getEligibleFollowerMilestones,
   getIstDateKey,
   getIstMonthKey,
   getIstWeekKey,
   getLeaderboardScoreForPeriod,
   getNextEligibleFollowerMilestone,
   getProgressionSnapshot,
+  isSelfClaimRelevantEventId,
+  makeXpNotificationIds,
+  persistClaimedEventIdsWithQuotaFallback,
   resolveActiveRoleTitle,
+  resolveEffectivePrivateState,
   ROLE_LEVELS,
+  serializeClaimedEventIdsForStorage,
   validateCustomRoleTitle,
   XP_REWARDS,
 } from './xpLogic';
@@ -151,10 +165,346 @@ test('follower milestones and daily challenge definitions match exact specificat
   assert.equal(getNextEligibleFollowerMilestone(25, new Set([10])), 25);
   assert.equal(getNextEligibleFollowerMilestone(25, new Set([10, 25])), null);
 
+  assert.equal(getCrossedFollowerMilestone(8, 9), null);
+  assert.equal(getCrossedFollowerMilestone(9, 10), 10);
+  assert.equal(getCrossedFollowerMilestone(10, 11), null);
+  assert.equal(getCrossedFollowerMilestone(24, 25), 25);
+  assert.equal(getCrossedFollowerMilestone(49, 50), 50);
+  assert.equal(getCrossedFollowerMilestone(99, 100), 100);
+  assert.equal(getCrossedFollowerMilestone(249, 250), 250);
+
   const challenges = getDailyChallengesForDate('2026-12-14');
   assert.equal(challenges.length, 3);
   for (const c of challenges) {
     assert.equal(c.xpReward, 25);
     assert.equal(c.istDate, '2026-12-14');
   }
+});
+
+test('Phase 2 public XP profile seed excludes private bookkeeping fields and preserves isPublic', () => {
+  const pubSeed = buildPublicXpProfileSeed(
+    'uid_123',
+    'maya.wav',
+    'https://example.com/a.png',
+    new Date('2026-12-14T10:00:00Z'),
+    false
+  );
+  assert.equal(pubSeed.isPublic, false);
+  assert.equal('lastLoginRewardDate' in pubSeed, false);
+  assert.equal('lastCelebratedLevel' in pubSeed, false);
+  assert.equal('countsReconciled' in pubSeed, false);
+  assert.equal('lastFollowTargetUid' in pubSeed, false);
+  assert.equal('lastEventId' in pubSeed, false);
+
+  const privSeed = buildPrivateXpStateSeed('uid_123', {
+    lastLoginRewardDate: '2026-12-14',
+    lastCelebratedLevel: 3,
+    countsReconciled: true,
+  });
+  assert.equal(privSeed.uid, 'uid_123');
+  assert.equal(privSeed.lastLoginRewardDate, '2026-12-14');
+  assert.equal(privSeed.lastCelebratedLevel, 3);
+  assert.equal(privSeed.countsReconciled, true);
+  assert.equal(privSeed.lastFollowTargetUid, '');
+});
+
+test('Phase 2 dual-read private state fallback and LevelUpModal hydration gating', () => {
+  // 1. Before xpStateLoaded=true, celebration modal must remain suppressed
+  const gated = evaluateLevelUpCelebration({
+    xpStateLoaded: false,
+    xpProfile: { level: 4, xp: 850 },
+    lastCelebratedLevel: 3,
+  });
+  assert.equal(gated, null);
+
+  // 2. Dual-read falls back cleanly to legacy xpProfiles fields when xpState/meta does not exist yet
+  const legacyResolved = resolveEffectivePrivateState(null, {
+    lastLoginRewardDate: '2026-12-13',
+    lastCelebratedLevel: 4,
+    countsReconciled: true,
+  });
+  assert.equal(legacyResolved.lastLoginRewardDate, '2026-12-13');
+  assert.equal(legacyResolved.lastCelebratedLevel, 4);
+  assert.equal(legacyResolved.countsReconciled, true);
+
+  // Already celebrated Level 4 -> no duplicate modal after hydration
+  assert.equal(
+    evaluateLevelUpCelebration({
+      xpStateLoaded: true,
+      xpProfile: { level: 4, xp: 850 },
+      lastCelebratedLevel: legacyResolved.lastCelebratedLevel,
+    }),
+    null
+  );
+
+  // 3. Authoritative xpState/meta overrides legacy fields when present
+  const stateResolved = resolveEffectivePrivateState(
+    {
+      uid: 'u1',
+      lastLoginRewardDate: '2026-12-14',
+      lastCelebratedLevel: 3,
+      countsReconciled: false,
+      lastFollowTargetUid: '',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-14T00:00:00.000Z',
+    },
+    {
+      lastLoginRewardDate: '2026-12-10',
+      lastCelebratedLevel: 1,
+      countsReconciled: true,
+    }
+  );
+  assert.equal(stateResolved.lastLoginRewardDate, '2026-12-14');
+  assert.equal(stateResolved.lastCelebratedLevel, 3);
+  assert.equal(stateResolved.countsReconciled, false);
+
+  // Transition from celebrated level 3 to level 4 shows celebration + custom role unlock
+  const celebration = evaluateLevelUpCelebration({
+    xpStateLoaded: true,
+    xpProfile: { level: 4, xp: 850 },
+    lastCelebratedLevel: stateResolved.lastCelebratedLevel,
+  });
+  assert.ok(celebration);
+  assert.equal(celebration.previousLevel, 3);
+  assert.equal(celebration.newLevel, 4);
+  assert.equal(celebration.unlockedCustomTitle, true);
+});
+
+test('deterministic XP notification IDs bind cleanly to eventId', () => {
+  const ids = makeXpNotificationIds('creator_share_slg123_sharer1');
+  assert.equal(ids.xpNotifId, 'ntf_xp_creator_share_slg123_sharer1');
+  assert.equal(ids.levelUpNotifId, 'ntf_lvl_creator_share_slg123_sharer1');
+  assert.equal(ids.customRoleNotifId, 'ntf_role_creator_share_slg123_sharer1');
+});
+
+test('high-volume creator self-claim planner recovers follower milestones and >100-event / >50-slang rewards without skipping', () => {
+  const uid = 'creator_high_vol';
+  const claimed = new Set<string>();
+  // Simulate 150 previously claimed events (beyond legacy 100-event limit)
+  for (let i = 0; i < 150; i += 1) {
+    claimed.add(`daily_login_${uid}_2026-01-${String((i % 28) + 1).padStart(2, '0')}`);
+    claimed.add(`raise_milestone_slg_${i}`);
+  }
+  claimed.add(`follower_milestone_${uid}_10`);
+
+  // Simulate 65 slangs where slang #60 has a newly eligible raise milestone and slang #64 has sharer #30
+  const slangs = Array.from({ length: 65 }, (_, i) => ({
+    id: `slg_${i}`,
+    term: `Term ${i}`,
+    slug: `term-${i}`,
+    uniqueRaisesCount: i === 60 ? 12 : i < 150 ? 10 : 3,
+    sharerUids: i === 64 ? ['sharer_30', uid] : [],
+  }));
+  // Pretend slang #60 was not yet claimed
+  claimed.delete('raise_milestone_slg_60');
+
+  assert.deepEqual(getEligibleFollowerMilestones(30, claimed, uid), [25]);
+
+  const candidates = collectSelfClaimCandidates({
+    uid,
+    lifetimeUniqueFollowers: 30,
+    slangs,
+    claimedEventIds: claimed,
+  });
+
+  const ids = candidates.map((c) => c.eventId);
+  assert.ok(ids.includes(`follower_milestone_${uid}_25`));
+  assert.ok(ids.includes('raise_milestone_slg_60'));
+  assert.ok(ids.includes('creator_share_slg_64_sharer_30'));
+  // Self-share UID is filtered out cleanly
+  assert.ok(!ids.includes(`creator_share_slg_64_${uid}`));
+});
+
+test('self-claim truncation tracks xpEvents, slangs, and uniqueSharers independently and clears cursors on full pass', () => {
+  const initial = createEmptySelfClaimCheckpoint();
+  const pass1 = advanceSelfClaimCheckpoint(initial, {
+    eventsTruncated: true,
+    lastEventId: 'ev_5000',
+    slangsTruncated: true,
+    lastSlangId: 'slg_1000',
+    processedSlangIds: ['slg_999', 'slg_1000'],
+    truncatedSharerCursorBySlangId: { slg_999: 'sharer_1000' },
+    nowIso: '2026-12-17T07:10:00Z',
+  });
+
+  assert.equal(pass1.nextEventIdCursor, 'ev_5000');
+  assert.equal(pass1.nextSlangIdCursor, 'slg_1000');
+  assert.deepEqual(pass1.nextSharerCursorBySlangId, { slg_999: 'sharer_1000' });
+
+  const warnings1 = formatSelfClaimTruncationWarnings({
+    eventsScanned: 5000,
+    eventsTruncated: true,
+    resumedFromEventCursor: null,
+    nextEventCursor: pass1.nextEventIdCursor,
+    slangsScanned: 1000,
+    slangsTruncated: true,
+    resumedFromSlangCursor: null,
+    nextSlangCursor: pass1.nextSlangIdCursor,
+    sharersScanned: 1000,
+    truncatedSharerSlangIds: ['slg_999'],
+    sharersTruncatedCount: 1,
+    completedFullSlangPass: false,
+  });
+  assert.equal(warnings1.length, 3);
+  assert.match(warnings1[0], /xpEvents scan reached cap/);
+  assert.match(warnings1[1], /Creator slang scan reached cap/);
+  assert.match(warnings1[2], /uniqueSharers scan reached cap/);
+
+  // Pass 2 completes events & slangs, resolves slg_999 sharers, and clears cursors
+  const pass2 = advanceSelfClaimCheckpoint(pass1, {
+    eventsTruncated: false,
+    lastEventId: 'ev_5120',
+    slangsTruncated: false,
+    lastSlangId: 'slg_1040',
+    processedSlangIds: ['slg_999', 'slg_1040'],
+    truncatedSharerCursorBySlangId: {},
+    nowIso: '2026-12-17T07:15:00Z',
+  });
+
+  assert.equal(pass2.nextEventIdCursor, null);
+  assert.equal(pass2.nextSlangIdCursor, null);
+  assert.deepEqual(pass2.nextSharerCursorBySlangId, {});
+});
+
+test('self-claim cache retains >1,500 self-claim event IDs across passes and drops noisy non-self-claim events', () => {
+  const uid = 'creator_large';
+  const pass1Events = new Set<string>();
+
+  // Simulate Pass 1 scanning 5,000 events: mix of noisy daily_login/share_slang + 2,600 self-claim events
+  for (let i = 0; i < 2400; i += 1) {
+    pass1Events.add(`daily_login_${uid}_2026-01-${String((i % 28) + 1).padStart(2, '0')}_${i}`);
+    pass1Events.add(`raise_milestone_slg_${i}`);
+  }
+  for (let j = 0; j < 200; j += 1) {
+    pass1Events.add(`creator_share_slg_${j}_sharer_${j}`);
+  }
+  pass1Events.add(`follower_milestone_${uid}_10`);
+
+  assert.equal(isSelfClaimRelevantEventId(`follower_milestone_${uid}_10`), true);
+  assert.equal(isSelfClaimRelevantEventId('daily_login_u1_2026-12-17'), false);
+
+  const mockStore = new Map<string, string>();
+  const persisted = persistClaimedEventIdsWithQuotaFallback(
+    {
+      setItem: (k, v) => mockStore.set(k, v),
+    },
+    `slangur_xp_claimed_events_v1_${uid}`,
+    pass1Events
+  );
+
+  // All 2,601 self-claim IDs preserved cleanly beyond the old 1,500 cap; noisy events dropped
+  assert.equal(persisted.length, 2601);
+  assert.ok(persisted.includes('raise_milestone_slg_0'));
+  assert.ok(persisted.includes(`follower_milestone_${uid}_10`));
+
+  // Pass 2 loads cached IDs and scans events 5,001..5,020 (including 1 new unclaimed slang)
+  const pass2Known = new Set<string>(
+    JSON.parse(mockStore.get(`slangur_xp_claimed_events_v1_${uid}`)!) as string[]
+  );
+  pass2Known.add('raise_milestone_slg_2400');
+
+  const slangs = [
+    ...Array.from({ length: 2401 }, (_, i) => ({
+      id: `slg_${i}`,
+      term: `Term ${i}`,
+      slug: `term-${i}`,
+      uniqueRaisesCount: 15,
+      sharerUids: [],
+    })),
+    {
+      id: 'slg_brand_new_unclaimed',
+      term: 'Brand New',
+      slug: 'brand-new',
+      uniqueRaisesCount: 12,
+      sharerUids: [],
+    },
+  ];
+
+  const candidates = collectSelfClaimCandidates({
+    uid,
+    lifetimeUniqueFollowers: 10,
+    slangs,
+    claimedEventIds: pass2Known,
+  });
+
+  // Zero redundant probes for slg_0..slg_2400 or follower_milestone_10; only slg_brand_new_unclaimed proposed!
+  assert.deepEqual(
+    candidates.map((c) => c.eventId),
+    ['raise_milestone_slg_brand_new_unclaimed']
+  );
+
+  // Verify quota fallback shrinks non-milestone IDs while always preserving follower milestones
+  let attempts = 0;
+  const shrunk = persistClaimedEventIdsWithQuotaFallback(
+    {
+      setItem: () => {
+        attempts += 1;
+        if (attempts <= 2) throw new Error('QuotaExceededError');
+      },
+    },
+    'k',
+    serializeClaimedEventIdsForStorage(pass1Events)
+  );
+  assert.ok(attempts > 2);
+  assert.ok(shrunk.includes(`follower_milestone_${uid}_10`));
+});
+
+test('uniqueSharers read failure preserves existing/partial cursor and marks scan incomplete', () => {
+  const prev = {
+    nextEventIdCursor: 'ev_5000',
+    nextSlangIdCursor: null,
+    nextSharerCursorBySlangId: {
+      slg_existing_cursor: 'sharer_1000',
+      slg_will_complete: 'sharer_200',
+    },
+    updatedAt: '2026-12-17T07:00:00Z',
+  };
+
+  const next = advanceSelfClaimCheckpoint(prev, {
+    eventsTruncated: false,
+    eventsFailed: true,
+    lastEventId: null, // Should preserve prev.nextEventIdCursor on event failure!
+    slangsTruncated: false,
+    slangsFailed: false,
+    lastSlangId: 'slg_will_complete',
+    processedSlangIds: ['slg_existing_cursor', 'slg_partial_fail', 'slg_will_complete'],
+    truncatedSharerCursorBySlangId: {},
+    failedSharerSlangIds: ['slg_existing_cursor', 'slg_partial_fail'],
+    lastSharerCursorBySlangId: {
+      slg_partial_fail: 'sharer_300',
+    },
+    nowIso: '2026-12-17T07:20:00Z',
+  });
+
+  // Valid cursor for slg_existing_cursor must NOT be deleted when read fails!
+  assert.equal(next.nextSharerCursorBySlangId.slg_existing_cursor, 'sharer_1000');
+  // Partial page cursor before failure is saved for resume
+  assert.equal(next.nextSharerCursorBySlangId.slg_partial_fail, 'sharer_300');
+  // Cleanly completed slang has its cursor cleared
+  assert.equal('slg_will_complete' in next.nextSharerCursorBySlangId, false);
+  // Preserved event cursor on event read failure
+  assert.equal(next.nextEventIdCursor, 'ev_5000');
+
+  const warnings = formatSelfClaimTruncationWarnings({
+    eventsScanned: 0,
+    eventsTruncated: false,
+    eventsReadFailed: true,
+    resumedFromEventCursor: 'ev_5000',
+    nextEventCursor: next.nextEventIdCursor,
+    slangsScanned: 3,
+    slangsTruncated: false,
+    slangsReadFailed: false,
+    resumedFromSlangCursor: null,
+    nextSlangCursor: null,
+    sharersScanned: 300,
+    truncatedSharerSlangIds: [],
+    sharersTruncatedCount: 0,
+    sharersReadFailedSlangIds: ['slg_existing_cursor', 'slg_partial_fail'],
+    sharersReadFailedCount: 2,
+    completedFullSlangPass: false,
+  });
+
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[0], /xpEvents scan interrupted by a read error/);
+  assert.match(warnings[1], /uniqueSharers scan failed on 2 slang\(s\)/);
 });

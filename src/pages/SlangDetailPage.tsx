@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -48,14 +48,55 @@ export function SlangDetailPage() {
     toggleSaveSlang,
     openAuthModal,
     getSlangBySlug,
+    resolveSlangBySlug,
+    fetchCloudSlangByCategory,
     reportSlang,
     hasReportedSlang,
     updateSlangImage,
     deleteSlangEntry,
   } = useSlang();
-  const { recordSlangShare, getXpProfileByUid, getXpProfileByUsername } = useXp();
+  const {
+    recordSlangShare,
+    getXpProfileByUid,
+    getXpProfileByUsername,
+    ensureXpProfilesLoaded,
+  } = useXp();
 
-  const entry = getSlangBySlug(slug);
+  const cachedEntry = getSlangBySlug(slug);
+  const [resolvingSlug, setResolvingSlug] = useState(Boolean(slug && !cachedEntry));
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!slug || cachedEntry) {
+      setResolvingSlug(false);
+      return;
+    }
+    setResolvingSlug(true);
+    void resolveSlangBySlug(slug).finally(() => {
+      if (!cancelled) {
+        setResolvingSlug(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [slug, cachedEntry, resolveSlangBySlug]);
+
+  const entry = cachedEntry;
+  const entryId = entry?.id;
+  const entryCategory = entry?.category;
+  const entryCreatorUid = entry?.creatorUid;
+
+  useEffect(() => {
+    if (!entryId || !entryCategory) return;
+    void fetchCloudSlangByCategory(entryCategory, 4);
+  }, [entryId, entryCategory, fetchCloudSlangByCategory]);
+
+  useEffect(() => {
+    if (!entryCreatorUid) return;
+    void ensureXpProfilesLoaded([entryCreatorUid]);
+  }, [entryCreatorUid, ensureXpProfilesLoaded]);
+
   const creatorXp = entry
     ? getXpProfileByUid(entry.creatorUid) ?? getXpProfileByUsername(entry.creatorUsername)
     : null;
@@ -83,6 +124,16 @@ export function SlangDetailPage() {
     if (!entry) return [];
     return getRelatedSlang(entry, entries, 3);
   }, [entry, entries]);
+
+  if (!entry && resolvingSlug) {
+    return (
+      <div className="min-h-[70vh] bg-[#F8F7EF] dark:bg-[#101010] flex items-center justify-center">
+        <p className="font-display text-2xl text-[#080808] dark:text-[#F1F56A]">
+          LOADING WORD...
+        </p>
+      </div>
+    );
+  }
 
   if (!entry) {
     return (

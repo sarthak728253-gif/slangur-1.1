@@ -4,6 +4,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -16,11 +17,14 @@ import {
   collection,
   deleteDoc,
   doc,
+  DocumentData,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
   query,
+  QueryDocumentSnapshot,
   serverTimestamp,
   Timestamp,
   updateDoc,
@@ -139,6 +143,14 @@ interface SlangContextValue {
   getUserByUsername: (username: string) => UserProfile | undefined;
   resolveProfileByUsername: (username: string) => Promise<UserProfile | null>;
   getSlangBySlug: (slug: string) => SlangEntry | undefined;
+  resolveSlangBySlug: (slug: string) => Promise<SlangEntry | null>;
+  fetchCloudSlangByCreator: (creatorUid: string) => Promise<SlangEntry[]>;
+  fetchCloudSlangByCategory: (category: SlangCategory, maxCount?: number) => Promise<SlangEntry[]>;
+  registerCloudEntries: (items: SlangEntry[]) => void;
+  patchCachedCloudEntry: (slangId: string, updater: (prev: SlangEntry) => SlangEntry) => void;
+  watchSlangArchive: () => () => void;
+  ensureSlangArchiveLoaded: () => Promise<void>;
+  watchAdminQueues: () => () => void;
   hasReportedSlang: (slangId: string) => boolean;
 }
 
@@ -172,6 +184,44 @@ function suggestHandleFromUser(user: FirebaseUser | null): string {
   return base.length >= 3 ? base : `slang.${user.uid.slice(0, 5).toLowerCase()}`;
 }
 
+function mapSlangSnapshotDoc(snap: QueryDocumentSnapshot<DocumentData>): SlangEntry {
+  const d = snap.data();
+  return {
+    id: snap.id,
+    slug: String(d.slug ?? snap.id),
+    term: String(d.term ?? ''),
+    definition: String(d.definition ?? ''),
+    example: d.example ? String(d.example) : undefined,
+    category: d.category as SlangCategory,
+    creatorUid: d.creatorUid ? String(d.creatorUid) : undefined,
+    creatorUsername: String(d.creatorUsername ?? 'member'),
+    createdAt: toIsoDate(d.createdAt),
+    imageUrl: d.imageUrl ? String(d.imageUrl) : undefined,
+    imageCaption: d.imageCaption ? String(d.imageCaption) : undefined,
+    score: typeof d.score === 'number' ? d.score : 0,
+    uniqueRaisesCount: typeof d.uniqueRaisesCount === 'number' ? d.uniqueRaisesCount : 0,
+    commentsCount: typeof d.commentsCount === 'number' ? d.commentsCount : 0,
+    sharesCount: typeof d.sharesCount === 'number' ? d.sharesCount : 0,
+    lastEngagementAt: d.lastEngagementAt ? toIsoDate(d.lastEngagementAt) : undefined,
+    accentColor: (d.accentColor as SlangEntry['accentColor']) ?? 'pink',
+    isCloud: true,
+  };
+}
+
+function mergeCloudEntryLists(existing: SlangEntry[], incoming: SlangEntry[]): SlangEntry[] {
+  if (incoming.length === 0) return existing;
+  const byId = new Map<string, SlangEntry>();
+  for (const item of existing) {
+    byId.set(item.id, item);
+  }
+  for (const item of incoming) {
+    byId.set(item.id, item);
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+  );
+}
+
 export function SlangProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
@@ -180,7 +230,9 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
   const [hasAdminDoc, setHasAdminDoc] = useState(false);
 
   const [cloudEntries, setCloudEntries] = useState<SlangEntry[]>([]);
-  const [publicProfiles, setPublicProfiles] = useState<UserProfile[]>([]);
+  const [resolvedProfilesByLower, setResolvedProfilesByLower] = useState<
+    Record<string, UserProfile>
+  >({});
   const [cloudVotes, setCloudVotes] = useState<VoteMap>({});
   const [legacyCloudDownIds, setLegacyCloudDownIds] = useState<Record<string, boolean>>({});
   const [editorialVotes, setEditorialVotes] = useState<VoteMap>({});
@@ -194,6 +246,21 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalReason, setAuthModalReason] = useState<string | null>(null);
   const [pendingError, setPendingError] = useState<Error | null>(null);
+
+  const archiveWatchCountRef = useRef(0);
+  const archiveUnsubRef = useRef<(() => void) | null>(null);
+  const archiveLoadedRef = useRef(false);
+  const archiveLoadPromiseRef = useRef<Promise<void> | null>(null);
+
+  const adminWatchCountRef = useRef(0);
+  const adminQueuesActiveRef = useRef(false);
+  const [adminWatchTrigger, setAdminWatchTrigger] = useState(0);
+
+  const slugMissesRef = useRef<Set<string>>(new Set());
+  const creatorFetchedRef = useRef<Set<string>>(new Set());
+  const categoryFetchedRef = useRef<Set<string>>(new Set());
+  const resolvedProfilesRef = useRef<Record<string, UserProfile>>({});
+  resolvedProfilesRef.current = resolvedProfilesByLower;
 
   if (pendingError) {
     throw pendingError;
@@ -229,19 +296,22 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   // 1b. Optional /admins/{uid} membership lookup for signed-in user
+  const authUid = firebaseUser?.uid ?? null;
+  const authEmail = firebaseUser?.email?.toLowerCase() ?? '';
+  const authEmailVerified = Boolean(firebaseUser?.emailVerified);
+
   useEffect(() => {
-    const uid = firebaseUser?.uid;
-    if (!authReady || !uid || !firebaseUser?.emailVerified) {
+    if (!authReady || !authUid || !authEmailVerified) {
       setHasAdminDoc(false);
       return;
     }
-    if (firebaseUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL) {
+    if (authEmail === BOOTSTRAPPED_ADMIN_EMAIL) {
       setHasAdminDoc(true);
       return;
     }
 
     let cancelled = false;
-    getDoc(doc(db, 'admins', uid))
+    getDoc(doc(db, 'admins', authUid))
       .then((snap) => {
         if (!cancelled) setHasAdminDoc(snap.exists());
       })
@@ -251,80 +321,87 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, firebaseUser]);
+  }, [authReady, authUid, authEmail, authEmailVerified]);
 
-  // 2. Public live slang archive (bounded to 50 latest cloud docs)
-  useEffect(() => {
-    const slangPath = 'slang';
-    const q = query(collection(db, slangPath), orderBy('createdAt', 'desc'), limit(50));
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const docs: SlangEntry[] = snapshot.docs.map((snap) => {
-          const d = snap.data();
-          return {
-            id: snap.id,
-            slug: String(d.slug ?? snap.id),
-            term: String(d.term ?? ''),
-            definition: String(d.definition ?? ''),
-            example: d.example ? String(d.example) : undefined,
-            category: d.category as SlangCategory,
-            creatorUid: d.creatorUid ? String(d.creatorUid) : undefined,
-            creatorUsername: String(d.creatorUsername ?? 'member'),
-            createdAt: toIsoDate(d.createdAt),
-            imageUrl: d.imageUrl ? String(d.imageUrl) : undefined,
-            imageCaption: d.imageCaption ? String(d.imageCaption) : undefined,
-            score: typeof d.score === 'number' ? d.score : 0,
-            uniqueRaisesCount: typeof d.uniqueRaisesCount === 'number' ? d.uniqueRaisesCount : 0,
-            commentsCount: typeof d.commentsCount === 'number' ? d.commentsCount : 0,
-            sharesCount: typeof d.sharesCount === 'number' ? d.sharesCount : 0,
-            lastEngagementAt: d.lastEngagementAt ? toIsoDate(d.lastEngagementAt) : undefined,
-            accentColor: (d.accentColor as SlangEntry['accentColor']) ?? 'pink',
-            isCloud: true,
-          };
-        });
-        setCloudEntries(docs);
-      },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, slangPath);
-        } catch (err) {
-          setPendingError(err as Error);
-        }
-      }
-    );
-    return unsubscribe;
+  // 2. Shared cloud entry cache helpers + route-scoped archive listener (only mounted on Explore/Admin)
+  const registerCloudEntries = useCallback((items: SlangEntry[]) => {
+    const cloudOnly = items.filter((item) => item.isCloud);
+    if (cloudOnly.length === 0) return;
+    setCloudEntries((prev) => mergeCloudEntryLists(prev, cloudOnly));
   }, []);
 
-  // 3. Public contributor profiles (bounded to 50)
-  useEffect(() => {
-    const profilesPath = 'profiles';
-    const q = query(collection(db, profilesPath), where('isPublic', '==', true), limit(50));
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const list: UserProfile[] = snapshot.docs.map((snap) => {
-          const d = snap.data();
-          return {
-            id: snap.id,
-            username: String(d.username ?? 'member'),
-            bio: String(d.bio ?? ''),
-            avatarUrl: d.avatarUrl ? String(d.avatarUrl) : null,
-            joinedAt: toIsoDate(d.createdAt),
-            isPublic: Boolean(d.isPublic),
-          };
-        });
-        setPublicProfiles(list);
-      },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, profilesPath);
-        } catch (err) {
-          setPendingError(err as Error);
+  const patchCachedCloudEntry = useCallback(
+    (slangId: string, updater: (prev: SlangEntry) => SlangEntry) => {
+      setCloudEntries((prev) =>
+        prev.map((item) => (item.id === slangId ? updater(item) : item))
+      );
+    },
+    []
+  );
+
+  const watchSlangArchive = useCallback(() => {
+    archiveWatchCountRef.current += 1;
+    if (!archiveUnsubRef.current) {
+      const slangPath = 'slang';
+      const q = query(collection(db, slangPath), orderBy('createdAt', 'desc'), limit(50));
+      archiveUnsubRef.current = onSnapshot(
+        q,
+        (snapshot) => {
+          archiveLoadedRef.current = true;
+          const docs = snapshot.docs.map(mapSlangSnapshotDoc);
+          setCloudEntries((prev) => mergeCloudEntryLists(prev, docs));
+        },
+        (error) => {
+          try {
+            handleFirestoreError(error, OperationType.LIST, slangPath);
+          } catch (err) {
+            setPendingError(err as Error);
+          }
         }
+      );
+    }
+
+    return () => {
+      archiveWatchCountRef.current = Math.max(0, archiveWatchCountRef.current - 1);
+      if (archiveWatchCountRef.current === 0 && archiveUnsubRef.current) {
+        archiveUnsubRef.current();
+        archiveUnsubRef.current = null;
       }
-    );
-    return unsubscribe;
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (archiveUnsubRef.current) {
+        archiveUnsubRef.current();
+        archiveUnsubRef.current = null;
+      }
+      archiveWatchCountRef.current = 0;
+    };
+  }, []);
+
+  const ensureSlangArchiveLoaded = useCallback(async () => {
+    if (archiveLoadedRef.current || archiveUnsubRef.current) return;
+    if (archiveLoadPromiseRef.current) {
+      await archiveLoadPromiseRef.current;
+      return;
+    }
+
+    const p = getDocs(query(collection(db, 'slang'), orderBy('createdAt', 'desc'), limit(50)))
+      .then((snapshot) => {
+        archiveLoadedRef.current = true;
+        const docs = snapshot.docs.map(mapSlangSnapshotDoc);
+        setCloudEntries((prev) => mergeCloudEntryLists(prev, docs));
+      })
+      .catch(() => {
+        // Non-fatal: keep cached/seed entries usable
+      })
+      .finally(() => {
+        archiveLoadPromiseRef.current = null;
+      });
+
+    archiveLoadPromiseRef.current = p;
+    await p;
   }, []);
 
   // 4. Signed-in user's own profile, votes, editorial votes, and filed reports
@@ -483,9 +560,25 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, uid]);
 
-  // 5. Admin-only real-time moderation queues (bounded)
+  // 5. Admin-only real-time moderation queues (mounted only while /admin is open)
+  const watchAdminQueues = useCallback(() => {
+    adminWatchCountRef.current += 1;
+    if (!adminQueuesActiveRef.current) {
+      adminQueuesActiveRef.current = true;
+      setAdminWatchTrigger((v) => v + 1);
+    }
+
+    return () => {
+      adminWatchCountRef.current = Math.max(0, adminWatchCountRef.current - 1);
+      if (adminWatchCountRef.current === 0 && adminQueuesActiveRef.current) {
+        adminQueuesActiveRef.current = false;
+        setAdminWatchTrigger((v) => v + 1);
+      }
+    };
+  }, []);
+
   useEffect(() => {
-    if (!authReady || !isAdmin) {
+    if (!authReady || !isAdmin || !adminQueuesActiveRef.current) {
       setAdminReports([]);
       setAdminComments([]);
       return;
@@ -555,9 +648,9 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       unsubAdminReports();
       unsubAdminComments();
     };
-  }, [authReady, isAdmin]);
+  }, [authReady, isAdmin, adminWatchTrigger]);
 
-  // Merge live Firestore slang entries with bundled inaugural editorial entries
+  // Merge cached/live Firestore slang entries with bundled inaugural editorial entries
   const entries = useMemo<SlangEntry[]>(() => {
     const cloudSlugs = new Set(cloudEntries.map((e) => e.slug.toLowerCase()));
     const bundledWithUserVotes = SEED_SLANG_ENTRIES.filter(
@@ -577,12 +670,14 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
   const users = useMemo<UserProfile[]>(() => {
     const byLower = new Map<string, UserProfile>();
     SEED_USERS.forEach((u) => byLower.set(u.username.toLowerCase(), u));
-    publicProfiles.forEach((u) => byLower.set(u.username.toLowerCase(), u));
+    Object.values(resolvedProfilesByLower).forEach((u) =>
+      byLower.set(u.username.toLowerCase(), u)
+    );
     if (ownProfile) {
       byLower.set(ownProfile.username.toLowerCase(), ownProfile);
     }
     return Array.from(byLower.values());
-  }, [publicProfiles, ownProfile]);
+  }, [resolvedProfilesByLower, ownProfile]);
 
   const currentUserVotes = useMemo<VoteMap>(
     () => ({ ...editorialVotes, ...cloudVotes }),
@@ -688,9 +783,15 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         updatedAt: serverTimestamp(),
       });
 
+      const now = getSyncedNow();
       batch.set(
         doc(db, 'xpProfiles', firebaseUser.uid),
-        buildInitialXpProfilePayload(firebaseUser.uid, cleanUsername, safeAvatarUrl)
+        buildInitialXpProfilePayload(
+          firebaseUser.uid,
+          cleanUsername,
+          safeAvatarUrl,
+          now
+        )
       );
 
       try {
@@ -779,24 +880,29 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
 
         try {
           await batch.commit();
+          patchCachedCloudEntry(slangId, (prev) => ({
+            ...prev,
+            score: nextScore,
+            uniqueRaisesCount: nextUnique,
+            lastEngagementAt: new Date().toISOString(),
+          }));
         } catch (error) {
           handleFirestoreError(error, OperationType.UPDATE, `slang/${slangId}`);
         }
 
         // Check 10-unique-raises milestone (+20 XP once per slang to original creator)
+        // Firestore rules atomically enforce !exists(/xpEvents/raise_milestone_{slangId}) and uniqueRaisesCount >= 10.
         if (
           isFirstUniqueRaise &&
+          prevUnique < RAISE_MILESTONE_THRESHOLD &&
           nextUnique >= RAISE_MILESTONE_THRESHOLD &&
           target.creatorUid &&
           target.creatorUid !== firebaseUser.uid
         ) {
           try {
             const milestoneEventId = makeRaiseMilestoneEventId(slangId);
-            const [existingEvent, creatorXpSnap] = await Promise.all([
-              getDoc(doc(db, 'xpEvents', milestoneEventId)),
-              getDoc(doc(db, 'xpProfiles', target.creatorUid)),
-            ]);
-            if (!existingEvent.exists() && creatorXpSnap.exists()) {
+            const creatorXpSnap = await getDoc(doc(db, 'xpProfiles', target.creatorUid));
+            if (creatorXpSnap.exists()) {
               const creatorXpProfile = parseXpProfileDoc(
                 creatorXpSnap.id,
                 creatorXpSnap.data() as Record<string, unknown>
@@ -903,6 +1009,33 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         return { validation };
       }
 
+      const cleanTerm = input.term.trim().slice(0, 40);
+      const termLower = normalizeTerm(input.term).slice(0, 40);
+
+      // Verify against Firestore for duplicate terms even if full archive wasn't mounted globally
+      if (termLower) {
+        try {
+          const dupSnap = await getDocs(
+            query(collection(db, 'slang'), where('termLower', '==', termLower), limit(5))
+          );
+          if (!dupSnap.empty) {
+            const dupDoc = mapSlangSnapshotDoc(dupSnap.docs[0]);
+            registerCloudEntries([dupDoc]);
+            return {
+              validation: {
+                valid: false,
+                duplicateSlug: dupDoc.slug,
+                errors: {
+                  term: `"${dupDoc.term}" is already on Slangur. Raise the existing entry or pitch a fresh phrase.`,
+                },
+              },
+            };
+          }
+        } catch {
+          // Non-fatal fallback to in-memory validation
+        }
+      }
+
       const uniqueSlug = createUniqueSlug(
         input.term,
         entries.map((e) => e.slug)
@@ -910,9 +1043,7 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       const slangId = `slg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const accentColor = ACCENT_CYCLE[entries.length % ACCENT_CYCLE.length];
       const safeImageUrl = sanitizeImageUrl(input.imageUrl);
-
-      const cleanTerm = input.term.trim().slice(0, 40);
-      const termLower = normalizeTerm(input.term).slice(0, 40) || uniqueSlug.slice(0, 40);
+      const finalTermLower = termLower || uniqueSlug.slice(0, 40);
 
       await syncServerTime();
       const now = getSyncedNow();
@@ -921,13 +1052,14 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         firebaseUser.uid,
         ownProfile.username,
         ownProfile.avatarUrl,
-        now
+        now,
+        ownProfile.isPublic
       );
 
       const slangPayload = {
         slug: uniqueSlug,
         term: cleanTerm,
-        termLower,
+        termLower: finalTermLower,
         definition: input.definition.trim().slice(0, 300),
         example: (input.example ?? '').trim().slice(0, 200),
         category: input.category as SlangCategory,
@@ -982,8 +1114,8 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
             if (
               freshXp &&
               (freshXp.xp !== xpProfile.xp ||
-                freshXp.lastLoginRewardDate !== xpProfile.lastLoginRewardDate ||
-                freshXp.weeklyXp !== xpProfile.weeklyXp)
+                freshXp.weeklyXp !== xpProfile.weeklyXp ||
+                freshXp.monthlyXp !== xpProfile.monthlyXp)
             ) {
               await commitPublishBatch(freshXp);
               retriedOk = true;
@@ -1018,6 +1150,8 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         isCloud: true,
       };
 
+      slugMissesRef.current.delete(uniqueSlug.toLowerCase());
+      registerCloudEntries([createdEntry]);
       setFeedVersion((v) => v + 1);
 
       return {
@@ -1026,7 +1160,7 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         validation,
       };
     },
-    [firebaseUser, ownProfile, entries, openAuthModal]
+    [firebaseUser, ownProfile, entries, openAuthModal, registerCloudEntries]
   );
 
   const reportSlang = useCallback(
@@ -1117,12 +1251,17 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
 
       try {
         await batch.commit();
+        patchCachedCloudEntry(input.slangId, (prev) => ({
+          ...prev,
+          commentsCount: (prev.commentsCount ?? 0) + 1,
+          lastEngagementAt: new Date().toISOString(),
+        }));
         return { ok: true };
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `comments/${commentId}`);
       }
     },
-    [firebaseUser, ownProfile, openAuthModal]
+    [firebaseUser, ownProfile, openAuthModal, patchCachedCloudEntry]
   );
 
   const deleteComment = useCallback(
@@ -1140,14 +1279,19 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
               typeof slangSnap.data().commentsCount === 'number'
                 ? slangSnap.data().commentsCount
                 : 0;
+            const nextCount = Math.max(0, prevCount - 1);
             const batch = writeBatch(db);
             batch.delete(doc(db, 'comments', commentId));
             batch.update(doc(db, 'slang', slangId), {
-              commentsCount: Math.max(0, prevCount - 1),
+              commentsCount: nextCount,
               lastActivityId: commentId,
               updatedAt: serverTimestamp(),
             });
             await batch.commit();
+            patchCachedCloudEntry(slangId, (prev) => ({
+              ...prev,
+              commentsCount: nextCount,
+            }));
             return { ok: true };
           }
         }
@@ -1157,7 +1301,7 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(error, OperationType.DELETE, `comments/${commentId}`);
       }
     },
-    [firebaseUser]
+    [firebaseUser, patchCachedCloudEntry]
   );
 
   const moderateReport = useCallback(
@@ -1186,6 +1330,7 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       if (!canDelete) return false;
       try {
         await deleteDoc(doc(db, 'slang', slangId));
+        setCloudEntries((prev) => prev.filter((item) => item.id !== slangId));
         setFeedVersion((v) => v + 1);
         return true;
       } catch (error) {
@@ -1213,18 +1358,25 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
+      const sanitizedImg = cleaned ? sanitizeImageUrl(cleaned) : '';
+      const trimmedCaption = imageCaption.trim().slice(0, 140);
       try {
         await updateDoc(doc(db, 'slang', slangId), {
-          imageUrl: cleaned ? sanitizeImageUrl(cleaned) : '',
-          imageCaption: imageCaption.trim().slice(0, 140),
+          imageUrl: sanitizedImg,
+          imageCaption: trimmedCaption,
           updatedAt: serverTimestamp(),
         });
+        patchCachedCloudEntry(slangId, (prev) => ({
+          ...prev,
+          imageUrl: sanitizedImg || undefined,
+          imageCaption: trimmedCaption || undefined,
+        }));
         return { ok: true };
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `slang/${slangId}`);
       }
     },
-    [firebaseUser, cloudEntries]
+    [firebaseUser, cloudEntries, patchCachedCloudEntry]
   );
 
   const removeSlangAndResolveReport = useCallback(
@@ -1243,6 +1395,9 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       });
       try {
         await batch.commit();
+        if (isCloudTarget) {
+          setCloudEntries((prev) => prev.filter((item) => item.id !== slangId));
+        }
         return true;
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, `reports/${reportId}`);
@@ -1337,6 +1492,13 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
 
       try {
         await batch.commit();
+        if (cleanUsername !== ownProfile.username) {
+          setCloudEntries((prev) =>
+            prev.map((e) =>
+              e.creatorUid === firebaseUser.uid ? { ...e, creatorUsername: cleanUsername } : e
+            )
+          );
+        }
         return { ok: true };
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `profiles/${firebaseUser.uid}`);
@@ -1361,6 +1523,9 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       const cached = users.find((u) => u.username.toLowerCase() === clean);
       if (cached) return cached;
 
+      const memCached = resolvedProfilesRef.current[clean];
+      if (memCached) return memCached;
+
       try {
         const claimSnap = await getDoc(doc(db, 'usernames', clean));
         if (!claimSnap.exists()) return null;
@@ -1369,11 +1534,12 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
         const targetUid = String(claimData.uid ?? '');
         if (!targetUid) return null;
 
+        let resolved: UserProfile | null = null;
         try {
           const profileSnap = await getDoc(doc(db, 'profiles', targetUid));
           if (!profileSnap.exists()) return null;
           const d = profileSnap.data();
-          return {
+          resolved = {
             id: profileSnap.id,
             username: String(d.username ?? claimData.username ?? clean),
             bio: String(d.bio ?? ''),
@@ -1383,7 +1549,7 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
           };
         } catch {
           // Profile exists via username claim but is private to non-owners
-          return {
+          resolved = {
             id: targetUid,
             username: String(claimData.username ?? clean),
             bio: '',
@@ -1392,6 +1558,11 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
             isPublic: false,
           };
         }
+
+        if (resolved) {
+          setResolvedProfilesByLower((prev) => ({ ...prev, [clean]: resolved }));
+        }
+        return resolved;
       } catch {
         return null;
       }
@@ -1404,6 +1575,79 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       return entries.find((e) => e.slug.toLowerCase() === slug.toLowerCase());
     },
     [entries]
+  );
+
+  const resolveSlangBySlug = useCallback(
+    async (slug: string): Promise<SlangEntry | null> => {
+      const cleanSlug = slug.trim().toLowerCase();
+      if (!cleanSlug) return null;
+
+      const cached = entries.find((e) => e.slug.toLowerCase() === cleanSlug);
+      if (cached) return cached;
+      if (slugMissesRef.current.has(cleanSlug)) return null;
+
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'slang'), where('slug', '==', slug.trim()), limit(1))
+        );
+        if (snap.empty) {
+          slugMissesRef.current.add(cleanSlug);
+          return null;
+        }
+        const entry = mapSlangSnapshotDoc(snap.docs[0]);
+        registerCloudEntries([entry]);
+        return entry;
+      } catch {
+        return null;
+      }
+    },
+    [entries, registerCloudEntries]
+  );
+
+  const fetchCloudSlangByCreator = useCallback(
+    async (creatorUid: string): Promise<SlangEntry[]> => {
+      if (!creatorUid || creatorUid.startsWith('usr_')) return [];
+      if (creatorFetchedRef.current.has(creatorUid)) {
+        return cloudEntries.filter((e) => e.creatorUid === creatorUid);
+      }
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'slang'), where('creatorUid', '==', creatorUid), limit(50))
+        );
+        creatorFetchedRef.current.add(creatorUid);
+        const docs = snap.docs.map(mapSlangSnapshotDoc);
+        registerCloudEntries(docs);
+        return docs;
+      } catch {
+        return [];
+      }
+    },
+    [cloudEntries, registerCloudEntries]
+  );
+
+  const fetchCloudSlangByCategory = useCallback(
+    async (category: SlangCategory, maxCount = 4): Promise<SlangEntry[]> => {
+      if (categoryFetchedRef.current.has(category)) {
+        return cloudEntries.filter((e) => e.category === category).slice(0, maxCount);
+      }
+      try {
+        const snap = await getDocs(
+          query(
+            collection(db, 'slang'),
+            where('category', '==', category),
+            orderBy('createdAt', 'desc'),
+            limit(Math.min(maxCount, 10))
+          )
+        );
+        categoryFetchedRef.current.add(category);
+        const docs = snap.docs.map(mapSlangSnapshotDoc);
+        registerCloudEntries(docs);
+        return docs;
+      } catch {
+        return [];
+      }
+    },
+    [cloudEntries, registerCloudEntries]
   );
 
   const hasReportedSlang = useCallback(
@@ -1453,6 +1697,14 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       getUserByUsername,
       resolveProfileByUsername,
       getSlangBySlug,
+      resolveSlangBySlug,
+      fetchCloudSlangByCreator,
+      fetchCloudSlangByCategory,
+      registerCloudEntries,
+      patchCachedCloudEntry,
+      watchSlangArchive,
+      ensureSlangArchiveLoaded,
+      watchAdminQueues,
       hasReportedSlang,
     }),
     [
@@ -1494,6 +1746,14 @@ export function SlangProvider({ children }: { children: React.ReactNode }) {
       getUserByUsername,
       resolveProfileByUsername,
       getSlangBySlug,
+      resolveSlangBySlug,
+      fetchCloudSlangByCreator,
+      fetchCloudSlangByCategory,
+      registerCloudEntries,
+      patchCachedCloudEntry,
+      watchSlangArchive,
+      ensureSlangArchiveLoaded,
+      watchAdminQueues,
       hasReportedSlang,
     ]
   );

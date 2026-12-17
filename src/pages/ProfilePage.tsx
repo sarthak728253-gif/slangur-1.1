@@ -37,6 +37,8 @@ export function ProfilePage() {
     signOutUser,
     getUserByUsername,
     resolveProfileByUsername,
+    fetchCloudSlangByCreator,
+    ensureSlangArchiveLoaded,
     updateCurrentUserProfile,
     deleteSlangEntry,
   } = useSlang();
@@ -82,22 +84,33 @@ export function ProfilePage() {
   const profile = cachedProfile ?? (username ? resolvedProfile : null);
   const profileId = profile?.id ?? null;
   const isOwner = Boolean(profile && currentUser && profile.id === currentUser.id);
-  const profileXp = isOwner
-    ? ownXpProfile
-    : profile
-      ? getXpProfileByUid(profile.id) ?? getXpProfileByUsername(profile.username)
-      : null;
+  const isPrivateVisitorView = Boolean(profile && !isOwner && !profile.isPublic);
+  const profileXp = isPrivateVisitorView
+    ? null
+    : isOwner
+      ? ownXpProfile
+      : profile
+        ? getXpProfileByUid(profile.id) ?? getXpProfileByUsername(profile.username)
+        : null;
 
-  const canFollow = Boolean(profile && !isOwner && !profile.id.startsWith('usr_'));
+  const canFollow = Boolean(
+    profile && !isOwner && !isPrivateVisitorView && !profile.id.startsWith('usr_')
+  );
   const [confirmedFollowing, setConfirmedFollowing] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
   const [followError, setFollowError] = useState<string | null>(null);
 
-  // Live-watch visited cloud user's xpProfile so followersCount & followingCount stay real-time
+  // Live-watch visited public cloud user's xpProfile so followersCount & followingCount stay real-time
   useEffect(() => {
-    if (!profileId || isOwner || profileId.startsWith('usr_')) return;
+    if (!profileId || isOwner || isPrivateVisitorView || profileId.startsWith('usr_')) return;
     return watchXpProfile(profileId);
-  }, [profileId, isOwner, watchXpProfile]);
+  }, [profileId, isOwner, isPrivateVisitorView, watchXpProfile]);
+
+  // Fetch this creator's cloud slangs on demand (skip for private visitor views)
+  useEffect(() => {
+    if (!profileId || isPrivateVisitorView || profileId.startsWith('usr_')) return;
+    void fetchCloudSlangByCreator(profileId);
+  }, [profileId, isPrivateVisitorView, fetchCloudSlangByCreator]);
 
   const isInFollowingList = Boolean(profileId && followingUids.includes(profileId));
 
@@ -147,6 +160,20 @@ export function ProfilePage() {
   const [activeTab, setActiveTab] = useState<ProfileTab>('slang');
   const [editOpen, setEditOpen] = useState(false);
 
+  // If the signed-in owner opens Saved or Raised and any ID isn't cached yet, load recent archive once
+  useEffect(() => {
+    if (!isOwner) return;
+    if (activeTab !== 'saved' && activeTab !== 'raised') return;
+    const loadedIds = new Set(entries.map((e) => e.id));
+    const missingSaved = savedRecords.some((rec) => !loadedIds.has(rec.slangId));
+    const missingRaised = Object.entries(currentUserVotes).some(
+      ([id, dir]) => dir === 'up' && !loadedIds.has(id)
+    );
+    if (missingSaved || missingRaised) {
+      void ensureSlangArchiveLoaded();
+    }
+  }, [isOwner, activeTab, entries, savedRecords, currentUserVotes, ensureSlangArchiveLoaded]);
+
   // Edit profile form state
   const [editUsername, setEditUsername] = useState('');
   const [editBio, setEditBio] = useState('');
@@ -171,11 +198,11 @@ export function ProfilePage() {
   };
 
   const authoredSlang = useMemo(() => {
-    if (!profile) return [];
+    if (!profile || isPrivateVisitorView) return [];
     return entries
       .filter((e) => e.creatorUsername.toLowerCase() === profile.username.toLowerCase())
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  }, [entries, profile]);
+  }, [entries, profile, isPrivateVisitorView]);
 
   const raisedSlang = useMemo(() => {
     if (!isOwner) return [];
@@ -192,7 +219,7 @@ export function ProfilePage() {
   }, [entries, isOwner, savedRecords]);
 
   const stats = useMemo(() => {
-    if (!profile) {
+    if (!profile || isPrivateVisitorView) {
       return { publishedCount: 0, totalVotesReceived: 0, contributionsCount: 0 };
     }
     return computeProfileStats(
@@ -200,7 +227,7 @@ export function ProfilePage() {
       entries,
       isOwner ? currentUserVotes : {}
     );
-  }, [profile, entries, isOwner, currentUserVotes]);
+  }, [profile, isPrivateVisitorView, entries, isOwner, currentUserVotes]);
 
   // Visiting /profile without a username while signed out
   if (!username && authReady && !firebaseUser) {
@@ -270,8 +297,6 @@ export function ProfilePage() {
       </div>
     );
   }
-
-  const isPrivateVisitorView = !isOwner && !profile.isPublic;
 
   const trimmedEditAvatar = editAvatarUrl.trim();
   const avatarPreview = isValidEditorialImageUrl(trimmedEditAvatar) ? trimmedEditAvatar : null;
